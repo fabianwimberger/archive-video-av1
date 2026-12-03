@@ -237,6 +237,81 @@ class TestBatchJobs:
             "Converted outputs cannot be queued as sources" in response.json()["detail"]
         )
 
+    def test_create_batch_jobs_forwards_one_atomic_request(
+        self, seeded_client, monkeypatch
+    ):
+        """A follower must not leave half a batch behind on the leader."""
+        from app.services.distributed import distributed_service
+
+        calls = []
+
+        async def fake_request(method, path, *, params=None, json_body=None):
+            calls.append((method, path, json_body))
+            return {"job_ids": [11, 12]}
+
+        monkeypatch.setattr(distributed_service, "should_use_leader", lambda: True)
+        monkeypatch.setattr(distributed_service, "request_leader", fake_request)
+
+        files = [str(VIDEO_ROOT / "test.mkv"), str(VIDEO_ROOT / "a.mkv")]
+        response = seeded_client.post(
+            "/api/jobs/batch",
+            json={"files": files, "preset_id": 1, "notes": "batch"},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["job_ids"] == [11, 12]
+        assert len(calls) == 1
+        method, path, body = calls[0]
+        assert (method, path) == ("POST", "/api/jobs/batch")
+        assert body["files"] == sorted(files)
+        # Preset ids are node-local: the leader receives resolved settings.
+        assert "preset_id" not in body
+        assert body["settings"]["crf"] == 26
+        assert body["preset_name_snapshot"] == "Default"
+        assert body["notes"] == "batch"
+
+    def test_batch_keeps_the_forwarded_preset_name(self, seeded_client):
+        """The leader stores the follower's resolved settings and name."""
+        response = seeded_client.post(
+            "/api/jobs/batch",
+            json={
+                "files": [str(VIDEO_ROOT / "b.mkv")],
+                "settings": {
+                    "crf": 30,
+                    "encoder_preset": 4,
+                    "svt_params": "",
+                    "audio_bitrate": "96k",
+                    "skip_crop_detect": False,
+                    "max_resolution": 1080,
+                },
+                "preset_name_snapshot": "Follower Preset",
+            },
+        )
+
+        assert response.status_code == 200
+        job = seeded_client.get(f"/api/jobs/{response.json()['job_ids'][0]}").json()
+        assert job["preset_name_snapshot"] == "Follower Preset"
+        assert job["preset_id"] is None
+
+    def test_failed_batch_forward_creates_no_local_jobs(
+        self, seeded_client, monkeypatch
+    ):
+        from app.services.distributed import LeaderRequestError, distributed_service
+
+        async def failing_request(*_args, **_kwargs):
+            raise LeaderRequestError(500, "leader failed")
+
+        monkeypatch.setattr(distributed_service, "should_use_leader", lambda: True)
+        monkeypatch.setattr(distributed_service, "request_leader", failing_request)
+
+        response = seeded_client.post(
+            "/api/jobs/batch",
+            json={"files": [str(VIDEO_ROOT / "test.mkv")], "preset_id": 1},
+        )
+
+        assert response.status_code == 500
+        assert seeded_client.get("/api/jobs?cluster=false").json()["total"] == 0
+
 
 class TestHistoryDateFilters:
     @staticmethod

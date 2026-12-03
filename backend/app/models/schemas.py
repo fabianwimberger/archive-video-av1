@@ -100,6 +100,8 @@ class JobBatchCreate(BaseModel):
     files: list[str]
     preset_id: Optional[int] = None
     settings: Optional[ConversionSettings] = None
+    # Preset ids are node-local, so a forwarded batch passes the resolved name.
+    preset_name_snapshot: Optional[str] = Field(default=None, max_length=128)
     notes: Optional[str] = None
     local_only: bool = False
 

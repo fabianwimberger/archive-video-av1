@@ -380,37 +380,32 @@ async def create_batch_jobs(
         job_ids = []
 
         if not batch_data.local_only and _should_forward_to_leader(mutation=True):
-            files_payload = []
-            for source_file in sorted_files:
-                (
-                    _preset_id,
-                    preset_name_snapshot,
-                    settings,
-                ) = await _resolve_job_settings(
-                    db, batch_data.preset_id, settings_override, source_file
-                )
-                files_payload.append((source_file, settings, preset_name_snapshot))
-
-            leader_job_ids = []
-            for source_file, settings, preset_name_snapshot in files_payload:
-                data = await _leader_request(
-                    "POST",
-                    "/api/jobs",
-                    json_body={
-                        "source_file": source_file,
-                        "settings": settings,
-                        "preset_name_snapshot": preset_name_snapshot,
-                        "notes": batch_data.notes,
-                    },
-                )
-                leader_job_ids.extend(data.get("job_ids", []))
-            return JobCreateResponse(job_ids=leader_job_ids)
+            # Resolved here: a preset id is node-local and may not exist or may
+            # differ on the leader. One request keeps the batch atomic.
+            _preset_id, preset_name_snapshot, settings = await _resolve_job_settings(
+                db, batch_data.preset_id, settings_override, ""
+            )
+            if _preset_id is None and batch_data.preset_name_snapshot:
+                preset_name_snapshot = batch_data.preset_name_snapshot
+            data = await _leader_request(
+                "POST",
+                "/api/jobs/batch",
+                json_body={
+                    "files": sorted_files,
+                    "settings": settings,
+                    "preset_name_snapshot": preset_name_snapshot,
+                    "notes": batch_data.notes,
+                },
+            )
+            return JobCreateResponse(job_ids=data.get("job_ids", []))
 
         for source_file in sorted_files:
             source_file = str(validate_source_path(source_file))
             preset_id, preset_name_snapshot, settings = await _resolve_job_settings(
                 db, batch_data.preset_id, settings_override, source_file
             )
+            if preset_id is None and batch_data.preset_name_snapshot:
+                preset_name_snapshot = batch_data.preset_name_snapshot
             output_file = await _validate_destination(db, source_file)
             queue_position = await _assign_queue_position(db)
 
