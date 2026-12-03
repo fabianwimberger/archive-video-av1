@@ -257,6 +257,37 @@ async def test_sync_requeues_job_interrupted_by_worker_restart(db_session, monke
 
 
 @pytest.mark.asyncio
+async def test_sync_records_a_completed_remote_job_on_the_leader(
+    db_session, monkeypatch
+):
+    from app.models.conversion_record import ConversionRecord
+
+    job = make_job(remote_job_id=7)
+    job_id = await add_job(job)
+    distributed = leader_service(monkeypatch)
+    distributed._get_remote_job = AsyncMock(
+        return_value={
+            "status": "completed",
+            "source_size_bytes": 100,
+            "output_size_bytes": 40,
+            "completed_at": "2026-12-03T10:00:00+00:00",
+        }
+    )
+
+    assert await distributed.sync_remote_jobs(None) == 1
+
+    stored = await db_session.get(Job, job_id)
+    result = await db_session.execute(
+        select(ConversionRecord).where(
+            ConversionRecord.output_file == str(stored.output_file)
+        )
+    )
+    record = result.scalar_one()
+    assert record.source_size_bytes == 100
+    assert record.output_size_bytes == 40
+
+
+@pytest.mark.asyncio
 async def test_sync_fetches_log_only_every_heartbeat(db_session, monkeypatch):
     await add_job(make_job(remote_job_id=7))
     distributed = leader_service(monkeypatch)

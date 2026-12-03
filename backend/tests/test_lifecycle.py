@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from app.config import settings
+from app.models.conversion_record import ConversionRecord
 from app.models.job import Job
 from app.models.preset import Preset
 from app.services.lifecycle import BUILTIN_PRESETS
@@ -198,6 +199,67 @@ async def test_prune_history_removes_jobs_past_retention(
     remaining = result.scalars().all()
     assert len(remaining) == 1
     assert remaining[0].id == recent_job.id
+
+
+@pytest.mark.asyncio
+async def test_prune_history_keeps_conversion_evidence(
+    db_session, original_lifecycle_functions, monkeypatch
+):
+    monkeypatch.setenv("JOB_HISTORY_RETENTION_DAYS", "7")
+    monkeypatch.setenv("JOB_HISTORY_MAX_ROWS", "0")
+
+    old_job = make_job(
+        status="completed", completed_at=datetime.now(timezone.utc) - timedelta(days=30)
+    )
+    db_session.add(old_job)
+    db_session.add(
+        ConversionRecord(
+            source_file="/videos/movie.mkv",
+            output_file="/videos/movie_conv.mkv",
+            source_size_bytes=10,
+            output_size_bytes=5,
+        )
+    )
+    await db_session.commit()
+
+    await original_lifecycle_functions["prune_history"]()
+    db_session.expire_all()
+
+    jobs = (await db_session.execute(select(Job))).scalars().all()
+    records = (await db_session.execute(select(ConversionRecord))).scalars().all()
+    assert jobs == []
+    assert len(records) == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_outputs_drop_their_conversion_records(db_session, tmp_path):
+    from app.services.lifecycle import prune_missing_conversion_records
+
+    existing = tmp_path / "kept_conv.mkv"
+    existing.write_bytes(b"output")
+    db_session.add_all(
+        [
+            ConversionRecord(
+                source_file="/videos/gone.mkv",
+                output_file=str(tmp_path / "gone_conv.mkv"),
+                source_size_bytes=1,
+                output_size_bytes=1,
+            ),
+            ConversionRecord(
+                source_file="/videos/kept.mkv",
+                output_file=str(existing),
+                source_size_bytes=1,
+                output_size_bytes=1,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    await prune_missing_conversion_records()
+    db_session.expire_all()
+
+    records = (await db_session.execute(select(ConversionRecord))).scalars().all()
+    assert [record.output_file for record in records] == [str(existing)]
 
 
 @pytest.mark.asyncio

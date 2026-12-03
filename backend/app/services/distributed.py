@@ -21,6 +21,7 @@ from app.database import AsyncSessionLocal
 from app.models.job import Job
 from app.models.schemas import LedgerJob
 from app.services.cluster_ledger import create_ledger, read_ledger, write_ledger
+from app.services.conversion_records import record_conversion
 from app.services.lifecycle import INTERRUPTED_ERROR_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -501,6 +502,17 @@ class DistributedService:
                     job.output_size_bytes = remote_job.get(  # type: ignore[assignment]
                         "output_size_bytes"
                     )
+                    if remote_status == "completed":
+                        # The worker recorded this too; the leader needs its own
+                        # evidence because file deletion is served from here.
+                        await record_conversion(
+                            db,
+                            source_file=cast(str, job.source_file),
+                            output_file=cast(str, job.output_file),
+                            source_size_bytes=job.source_size_bytes,  # type: ignore[arg-type]
+                            output_size_bytes=job.output_size_bytes,  # type: ignore[arg-type]
+                            completed_at=job.completed_at,  # type: ignore[arg-type]
+                        )
 
                     if websocket_manager:
                         await websocket_manager.broadcast(

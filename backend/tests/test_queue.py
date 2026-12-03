@@ -11,6 +11,7 @@ from sqlalchemy import select
 from app.routes.cluster import get_cluster_status
 from app.services.job_queue import JobQueue
 from app.models.app_state import AppState
+from .conftest import VIDEO_ROOT
 from app.services.distributed import PeerNode, distributed_service
 
 
@@ -479,6 +480,45 @@ class TestOutputLockRetry:
 
         assert stored.status == "failed"
         assert stored.error_message == "ERROR:Video encoding failed"
+
+
+class TestConversionRecord:
+    @pytest.mark.asyncio
+    async def test_successful_job_records_the_conversion(self, db_session, monkeypatch):
+        from app.services.job_queue import job_queue
+        from app.services.conversion_service import conversion_service
+        from app.models.conversion_record import ConversionRecord
+
+        source = VIDEO_ROOT / "recorded.mkv"
+        output = VIDEO_ROOT / "recorded_conv.mkv"
+        source.write_bytes(b"source!")
+        output.write_bytes(b"output!!")
+        job = Job(
+            source_file=str(source),
+            output_file=str(output),
+            settings="{}",
+            status="pending",
+        )
+        db_session.add(job)
+        await db_session.commit()
+        await db_session.refresh(job)
+        job_id = job.id
+        db_session.expunge_all()
+
+        async def ok(**_kwargs):
+            return True, "STATUS:done"
+
+        monkeypatch.setattr(conversion_service, "convert_file", ok)
+
+        await job_queue._process_job(job_id)
+
+        result = await db_session.execute(
+            select(ConversionRecord).where(ConversionRecord.output_file == str(output))
+        )
+        record = result.scalar_one()
+        assert record.source_file == str(source)
+        assert record.source_size_bytes == len(b"source!")
+        assert record.output_size_bytes == len(b"output!!")
 
 
 class TestClusterMulticast:

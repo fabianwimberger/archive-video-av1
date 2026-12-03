@@ -55,11 +55,13 @@ async def lifespan(app: FastAPI):
         sync_builtin_presets,
         recover_interrupted_jobs,
         prune_history,
+        prune_missing_conversion_records,
     )
 
     await sync_builtin_presets()
     await recover_interrupted_jobs()
     await prune_history()
+    await prune_missing_conversion_records()
 
     from app.services.websocket_manager import websocket_manager
     from app.services.job_queue import job_queue

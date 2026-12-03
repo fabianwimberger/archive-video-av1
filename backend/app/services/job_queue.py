@@ -15,6 +15,7 @@ from app.database import AsyncSessionLocal
 from app.models.job import Job
 from app.config import settings
 from app.services.conversion_service import conversion_service
+from app.services.conversion_records import record_conversion
 from app.services.lifecycle import prune_history
 from app.utils.file_safety import OutputInUse
 
@@ -477,6 +478,14 @@ class JobQueue:
                         logger.warning(
                             f"Could not calculate file sizes for job {job_id}: {e}"
                         )
+                    await record_conversion(
+                        db,
+                        source_file=job.source_file,  # type: ignore[arg-type]
+                        output_file=job.output_file,  # type: ignore[arg-type]
+                        source_size_bytes=job.source_size_bytes,  # type: ignore[arg-type]
+                        output_size_bytes=job.output_size_bytes,  # type: ignore[arg-type]
+                        completed_at=job.completed_at,  # type: ignore[arg-type]
+                    )
 
                 await db.commit()
 

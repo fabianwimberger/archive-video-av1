@@ -4,10 +4,11 @@ import logging
 import re
 from pathlib import Path
 from typing import Any, Dict, Optional
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from app.database import AsyncSessionLocal
 from app.config import settings
 from app.utils.ffprobe import get_video_info, has_converted_file
+from app.models.conversion_record import ConversionRecord
 from app.models.job import Job
 from app.utils.file_safety import output_lock
 
@@ -213,16 +214,24 @@ class FileService:
                 or not path.stem.endswith("_conv")
             ):
                 raise ValueError("Not a conversion output")
+            resolved = str(path.resolve())
             async with AsyncSessionLocal() as db:
                 result = await db.execute(
-                    select(Job.id)
-                    .where(Job.output_file == str(path.resolve()))
+                    select(ConversionRecord.id)
+                    .where(ConversionRecord.output_file == resolved)
                     .limit(1)
                 )
                 if result.scalar_one_or_none() is None:
                     raise ValueError("No conversion record found for this output")
             with output_lock(path):
                 path.unlink()
+                async with AsyncSessionLocal() as db:
+                    await db.execute(
+                        delete(ConversionRecord).where(
+                            ConversionRecord.output_file == resolved
+                        )
+                    )
+                    await db.commit()
             logger.info(f"Deleted converted file: {converted_path}")
             return True
 
@@ -259,13 +268,12 @@ class FileService:
             with output_lock(conv):
                 async with AsyncSessionLocal() as db:
                     result = await db.execute(
-                        select(Job.id)
+                        select(ConversionRecord.id)
                         .where(
-                            Job.source_file == str(path.resolve()),
-                            Job.output_file == str(conv.resolve()),
-                            Job.status == "completed",
-                            Job.source_size_bytes == path.stat().st_size,
-                            Job.output_size_bytes == conv.stat().st_size,
+                            ConversionRecord.source_file == str(path.resolve()),
+                            ConversionRecord.output_file == str(conv.resolve()),
+                            ConversionRecord.source_size_bytes == path.stat().st_size,
+                            ConversionRecord.output_size_bytes == conv.stat().st_size,
                         )
                         .limit(1)
                     )
