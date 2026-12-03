@@ -302,16 +302,22 @@ class SettingsPanel {
         };
     }
 
-    async convertSingleFile(filePath) {
-        const settings = this.getCurrentSettings();
-        const preset = this.presets.find(p => p.id === this.selectedPresetId);
-
-        const isModified = !document.getElementById('preset-modified-badge').hidden;
+    // A conversion needs settings whenever the form differs from a selected
+    // preset, and also when no preset is selected at all.
+    getConversionPayload() {
         const presetId = this.selectedPresetId;
-        const settingsToSend = isModified ? settings : null;
+        const isModified = !document.getElementById('preset-modified-badge').hidden;
+        return {
+            presetId,
+            settings: !presetId || isModified ? this.getCurrentSettings() : null,
+        };
+    }
+
+    async convertSingleFile(filePath) {
+        const { presetId, settings } = this.getConversionPayload();
 
         try {
-            const result = await api.createJob(filePath, presetId, settingsToSend);
+            const result = await api.createJob(filePath, presetId, settings);
             if (result.job_ids && result.job_ids.length > 0) {
                 console.log(`Created job ${result.job_ids[0]} for ${filePath}`);
                 await jobQueue.loadJobs();
