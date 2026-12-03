@@ -19,6 +19,7 @@ PREFERRED_SUBTITLE_LANGUAGES="${PREFERRED_SUBTITLE_LANGUAGES:-ger,deu,de,eng,en}
 OUTPUT_FILE_MODE="${OUTPUT_FILE_MODE:-0644}"
 PUID="${PUID:-}"
 PGID="${PGID:-}"
+CONVERSION_JOB_ID="${CONVERSION_JOB_ID:-}"
 
 # Cover images extracted for the final mux; cleaned up with the work directory.
 cover_files=()
@@ -835,11 +836,13 @@ echo "STATUS:Finalizing output file with correct metadata..."
 
 # Neither branch seeks, so start times survive and mkvmerge needs no realignment.
 
-# Global tags XML: embeds both branches' ffmpeg commands for reproducibility.
+# Global tags XML: embeds both branches' ffmpeg commands for reproducibility
+# and the job identity so a competing node can recognise its own output.
 TAGS_XML=$(mktemp)
 FFMPEG_CMD_XML_V=$(printf '%s' "$FFMPEG_CMD_V" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')
 FFMPEG_CMD_XML_A=$(printf '%s' "$FFMPEG_CMD_A" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')
-printf '<?xml version="1.0" encoding="UTF-8"?>\n<Tags>\n  <Tag>\n    <Simple>\n      <Name>ENCODER_SETTINGS</Name>\n      <String>%s\n%s</String>\n    </Simple>\n  </Tag>\n</Tags>\n' "$FFMPEG_CMD_XML_V" "$FFMPEG_CMD_XML_A" > "$TAGS_XML"
+JOB_ID_XML=$(printf '%s' "$CONVERSION_JOB_ID" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<Tags>\n  <Tag>\n    <Simple>\n      <Name>ENCODER_SETTINGS</Name>\n      <String>%s\n%s</String>\n    </Simple>\n  </Tag>\n  <Tag>\n    <Simple>\n      <Name>CONVERSION_JOB_ID</Name>\n      <String>%s</String>\n    </Simple>\n  </Tag>\n</Tags>\n' "$FFMPEG_CMD_XML_V" "$FFMPEG_CMD_XML_A" "$JOB_ID_XML" > "$TAGS_XML"
 
 # Use mkvmerge to join the branches, calculate BPS tags, and embed encoding metadata
 pending_output=$(mktemp "${output_dir}/.$(basename "$OUTPUT_FILE").XXXXXXXX.tmp") || exit 1

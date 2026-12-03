@@ -9,7 +9,7 @@ from typing import Callable, Dict, Any, List, Optional, TypedDict
 from app.config import settings
 from app.services.settings_service import settings_service
 from app.utils.validation import validate_conversion_settings
-from app.utils.file_safety import OutputInUse, output_lock, validate_source_path
+from app.utils.file_safety import output_lock, validate_source_path
 
 
 class ProgressData(TypedDict):
@@ -38,6 +38,7 @@ class ConversionService:
         conversion_settings: Dict[str, Any],
         progress_callback: Callable,
         process_callback: Optional[Callable] = None,
+        job_identity: Optional[str] = None,
     ) -> tuple[bool, str]:
         """Execute video conversion with real-time progress tracking."""
         validate_conversion_settings(conversion_settings)
@@ -66,17 +67,91 @@ class ConversionService:
         logger.info(f"Starting conversion job {job_id}: {source_file} -> {output_file}")
 
         wrapper_env = await settings_service.wrapper_environment()
+        if job_identity:
+            # Lets a competing node recognise an output produced for this job.
+            wrapper_env["CONVERSION_JOB_ID"] = job_identity
 
         # Held until the wrapper's whole process group is gone, so the lock
-        # file is removed on success, failure and cancellation alike.
+        # file is removed on success, failure and cancellation alike. A held
+        # lock is retried by the queue, never turned into a failed job here.
+        with output_lock(expected_output):
+            return await self._run_wrapper(
+                job_id, cmd, progress_callback, process_callback, wrapper_env
+            )
+
+    async def _probe_duration(self, path: Path) -> Optional[float]:
         try:
-            with output_lock(expected_output):
-                return await self._run_wrapper(
-                    job_id, cmd, progress_callback, process_callback, wrapper_env
-                )
-        except OutputInUse as exc:
-            logger.error(f"Job {job_id} error: {exc}")
-            return False, f"ERROR:{exc}"
+            process = await asyncio.create_subprocess_exec(
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(path),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await process.communicate()
+        except OSError:
+            return None
+        if process.returncode != 0:
+            return None
+        try:
+            return float(stdout.decode(errors="replace").strip())
+        except ValueError:
+            return None
+
+    async def _probe_format_tag(self, path: Path, name: str) -> Optional[str]:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                f"format_tags={name}",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(path),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await process.communicate()
+        except OSError:
+            return None
+        if process.returncode != 0:
+            return None
+        tag = stdout.decode(errors="replace").strip()
+        return tag or None
+
+    async def existing_output_is_complete(
+        self, output_file: str, source_file: str, job_identity: str
+    ) -> bool:
+        """Whether the winner of an output race left this job's conversion.
+
+        Only used after the wrapper reported that the output already exists.
+        The output carries the job identity and the command line that produced
+        it, so another job's file for the same source is not accepted.
+        """
+        path = Path(output_file)
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+                return False
+            with path.open("rb") as handle:
+                if handle.read(4) != b"\x1a\x45\xdf\xa3":
+                    return False
+        except OSError:
+            return False
+
+        output_duration = await self._probe_duration(path)
+        if output_duration is None or output_duration <= 0:
+            return False
+
+        if await self._probe_format_tag(path, "CONVERSION_JOB_ID") != job_identity:
+            return False
+        encoder_settings = await self._probe_format_tag(path, "ENCODER_SETTINGS")
+        return bool(encoder_settings and str(source_file) in encoder_settings)
 
     async def _run_wrapper(
         self,

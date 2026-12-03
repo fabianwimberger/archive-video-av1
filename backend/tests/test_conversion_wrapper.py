@@ -186,6 +186,15 @@ def test_cover_art_is_kept_as_an_attachment():
     assert '"${cover_files[@]}"' in script
 
 
+def test_output_carries_the_job_identity():
+    """A competing node recognises its own output by this tag."""
+    script = WRAPPER.read_text()
+
+    assert 'CONVERSION_JOB_ID="${CONVERSION_JOB_ID:-}"' in script
+    assert "<Name>CONVERSION_JOB_ID</Name>" in script
+    assert '"$JOB_ID_XML"' in script
+
+
 def test_mixed_subtitle_codecs_are_no_longer_only_a_warning():
     assert "some subtitle tracks may fail to remux" not in WRAPPER.read_text()
 

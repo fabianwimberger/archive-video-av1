@@ -7,6 +7,7 @@ import time
 import pytest
 from app.config import settings
 from app.models.job import Job
+from sqlalchemy import select
 from app.routes.cluster import get_cluster_status
 from app.services.job_queue import JobQueue
 from app.models.app_state import AppState
@@ -384,6 +385,100 @@ class TestDistributedStartupClaims:
         assert claimed is not None
         assert claimed.id == job.id
         assert claimed.status == "processing"
+
+
+class TestOutputLockRetry:
+    async def _run_job(self, db_session, monkeypatch, convert, verify=None):
+        from app.services.job_queue import job_queue
+        from app.services.conversion_service import conversion_service
+
+        job = Job(
+            source_file="/videos/raced.mkv",
+            output_file="/videos/raced_conv.mkv",
+            settings="{}",
+            status="pending",
+        )
+        db_session.add(job)
+        await db_session.commit()
+        await db_session.refresh(job)
+        job_id = job.id
+        # The worker uses its own session; keep this one from caching stale rows.
+        db_session.expunge_all()
+
+        monkeypatch.setattr(conversion_service, "convert_file", convert)
+        if verify is not None:
+            monkeypatch.setattr(
+                conversion_service, "existing_output_is_complete", verify
+            )
+
+        await job_queue._process_job(job_id)
+        result = await db_session.execute(select(Job).where(Job.id == job_id))
+        return result.scalar_one()
+
+    @pytest.mark.asyncio
+    async def test_lock_contention_defers_the_job(self, db_session, monkeypatch):
+        from app.services.job_queue import job_queue
+        from app.utils.file_safety import OutputInUse
+
+        async def in_use(**_kwargs):
+            raise OutputInUse("Conversion output is in use")
+
+        job_queue._retry_after.clear()
+        try:
+            stored = await self._run_job(db_session, monkeypatch, in_use)
+            retry_ids = list(job_queue._retry_after)
+        finally:
+            job_queue._retry_after.clear()
+
+        assert stored.id in retry_ids
+        assert stored.status == "pending"
+        assert stored.started_at is None
+        assert stored.assigned_worker_id is None
+        assert "retrying" in stored.log
+
+    @pytest.mark.asyncio
+    async def test_verified_output_from_another_node_completes_the_job(
+        self, db_session, monkeypatch
+    ):
+        async def already_exists(**_kwargs):
+            return False, "ERROR:Conversion output already exists"
+
+        async def complete(_path, _source, _identity):
+            return True
+
+        stored = await self._run_job(db_session, monkeypatch, already_exists, complete)
+
+        assert stored.status == "completed"
+        assert "another node" in stored.log
+
+    @pytest.mark.asyncio
+    async def test_other_failures_do_not_accept_an_existing_output(
+        self, db_session, monkeypatch
+    ):
+        """Only the output-exists result may resolve from a file on disk."""
+
+        async def failed(**_kwargs):
+            return False, "ERROR:Video encoding failed"
+
+        async def complete(_path, _source, _identity):
+            return True
+
+        stored = await self._run_job(db_session, monkeypatch, failed, complete)
+
+        assert stored.status == "failed"
+
+    @pytest.mark.asyncio
+    async def test_unverified_failure_stays_failed(self, db_session, monkeypatch):
+        async def failed(**_kwargs):
+            return False, "ERROR:Video encoding failed"
+
+        async def incomplete(_path, _source, _identity):
+            return False
+
+        stored = await self._run_job(db_session, monkeypatch, failed, incomplete)
+
+        assert stored.status == "failed"
+        assert stored.error_message == "ERROR:Video encoding failed"
 
 
 class TestClusterMulticast:

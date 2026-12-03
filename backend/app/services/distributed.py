@@ -20,7 +20,7 @@ from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models.job import Job
 from app.models.schemas import LedgerJob
-from app.services.cluster_ledger import read_ledger, write_ledger
+from app.services.cluster_ledger import create_ledger, read_ledger, write_ledger
 from app.services.lifecycle import INTERRUPTED_ERROR_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -243,9 +243,26 @@ class DistributedService:
         if not self._may_take_over(ledger):
             return False
 
-        if ledger is not None and not await self._load_ledger(ledger):
-            return False
-        self._term = int((ledger or {}).get("term", 0)) + 1
+        if ledger is None:
+            # Two fresh nodes can both elect themselves. Only the node that
+            # creates the ledger may take its first term, and the first ledger
+            # already carries the queue so a crash cannot publish an empty one.
+            initial = {
+                "term": 1,
+                "leader_node_id": self.node_id,
+                "leader_url": self.public_url,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "jobs": await self._queue_snapshot(),
+            }
+            if not await create_ledger(initial):
+                return False
+            self._observe_ledger(initial)
+            self._term = 1
+        else:
+            if not await self._load_ledger(ledger):
+                return False
+            self._term = int(ledger.get("term", 0)) + 1
+
         logger.info("Took over the cluster queue (term %s)", self._term)
         await self.publish_queue()
         if websocket_manager:
@@ -345,9 +362,8 @@ class DistributedService:
             await db.commit()
         return True
 
-    async def publish_queue(self) -> None:
-        if not self.holds_queue:
-            return
+    async def _queue_snapshot(self) -> list[dict]:
+        """The active queue as the ledger stores it."""
         async with AsyncSessionLocal() as db:
             result = await db.execute(
                 select(Job)
@@ -362,6 +378,12 @@ class DistributedService:
                     job.cluster_job_id = f"{self.node_id}:{job.id}"  # type: ignore[assignment]
                 jobs.append(self._serialize_job(job))
             await db.commit()
+        return jobs
+
+    async def publish_queue(self) -> None:
+        if not self.holds_queue:
+            return
+        jobs = await self._queue_snapshot()
 
         try:
             if self._superseded(await read_ledger()):
@@ -777,15 +799,22 @@ class DistributedService:
             return 0
 
         delegated = 0
+        # A job waiting out an output lock is retried here, not handed to a
+        # peer that has no history of the race.
+        from app.services.job_queue import job_queue
+
+        blocked = job_queue.deferred_job_ids()
         async with AsyncSessionLocal() as db:
+            query = select(Job).where(
+                Job.status == "pending",
+                Job.assigned_worker_id.is_(None),
+            )
+            if blocked:
+                query = query.where(Job.id.notin_(blocked))
             result = await db.execute(
-                select(Job)
-                .where(
-                    Job.status == "pending",
-                    Job.assigned_worker_id.is_(None),
-                )
-                .order_by(Job.queue_position.asc().nullslast(), Job.created_at.asc())
-                .limit(len(available_peers))
+                query.order_by(
+                    Job.queue_position.asc().nullslast(), Job.created_at.asc()
+                ).limit(len(available_peers))
             )
             jobs = list(result.scalars().all())
 

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models.job import Job
-from app.services.cluster_ledger import read_ledger, write_ledger
+from app.services.cluster_ledger import create_ledger, read_ledger, write_ledger
 from app.services.distributed import (
     REASSIGNED_ERROR,
     DistributedService,
@@ -362,6 +362,30 @@ async def test_ledger_is_shared_with_nodes_under_other_uids(ledger_dir):
 
     assert ledger_dir.stat().st_mode & 0o777 == 0o777
     assert (ledger_dir / "queue.json").stat().st_mode & 0o777 == 0o666
+
+
+@pytest.mark.asyncio
+async def test_ledger_creation_is_exclusive(ledger_dir):
+    """Two fresh leaders must not both take the first term."""
+    first = {
+        "term": 1,
+        "leader_node_id": "node-a",
+        "leader_url": "http://node-a:8000",
+        "updated_at": "2026-09-24T00:00:00+00:00",
+        "jobs": [],
+    }
+    second = dict(
+        first, leader_node_id="node-b", updated_at="2026-09-24T00:00:01+00:00"
+    )
+
+    assert await create_ledger(first) is True
+    assert await create_ledger(second) is False
+
+    ledger = await read_ledger()
+    assert ledger["leader_node_id"] == "node-a"
+    assert ledger["updated_at"] == first["updated_at"]
+    # The losing node's temp file must not linger beside the ledger.
+    assert [entry.name for entry in ledger_dir.iterdir()] == ["queue.json"]
 
 
 def candidate_service(monkeypatch) -> DistributedService:
