@@ -51,6 +51,64 @@ def test_all_track_modes_are_supported():
     assert "none)" in script
 
 
+def _run_subtitle_codec_flags(probe: str, mode: str, preferred_ord: str = "") -> str:
+    script = WRAPPER.read_text()
+    functions = "\n".join(
+        _function_body(script, name)
+        for name in ("probe_get", "probe_field", "probe_ordinals", "subtitle_codec_flags")
+    )
+    command = (
+        f"PROBE=$(cat <<'PROBE_EOF'\n{probe}\nPROBE_EOF\n)\n"
+        f"{functions}\n"
+        'subtitle_codec_flags "$1" "$2"'
+    )
+    result = subprocess.run(
+        ["bash", "-c", command, "-", mode, preferred_ord],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def _subtitle_probe(*codecs: str) -> str:
+    lines = ['streams.stream.0.codec_type="video"', "streams.stream.0.index=0"]
+    for index, codec in enumerate(codecs, start=1):
+        lines += [
+            f'streams.stream.{index}.codec_type="subtitle"',
+            f"streams.stream.{index}.index={index}",
+            f'streams.stream.{index}.codec_name="{codec}"',
+        ]
+    return "\n".join(lines)
+
+
+@pytest.mark.parametrize(
+    "codecs,expected",
+    [
+        (("mov_text", "subrip", "mov_text"), "-c:s copy -c:s:0 srt -c:s:2 srt"),
+        (("mov_text", "mov_text"), "-c:s copy -c:s:0 srt -c:s:1 srt"),
+        (("subrip", "ass"), "-c:s copy"),
+        ((), "-c:s copy"),
+    ],
+)
+def test_all_mode_converts_only_mov_text_subtitles(codecs, expected):
+    flags = _run_subtitle_codec_flags(_subtitle_probe(*codecs), "all")
+    assert flags == expected
+
+
+@pytest.mark.parametrize(
+    "codec,expected",
+    [("mov_text", "-c:s srt"), ("subrip", "-c:s copy")],
+)
+def test_preferred_mode_converts_a_mov_text_subtitle(codec, expected):
+    probe = _subtitle_probe("subrip", codec)
+    assert _run_subtitle_codec_flags(probe, "preferred", "2") == expected
+
+
+def test_mixed_subtitle_codecs_are_no_longer_only_a_warning():
+    assert "some subtitle tracks may fail to remux" not in WRAPPER.read_text()
+
+
 def test_video_only_sources_are_supported():
     """Silent films must convert; only the audio branch is optional."""
     script = WRAPPER.read_text()

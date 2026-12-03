@@ -183,6 +183,26 @@ is_finite_number() {
     [[ "$1" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]
 }
 
+# mov_text cannot be muxed into Matroska; returns the subtitle codec options
+# with exactly those streams converted to srt and every other track copied.
+subtitle_codec_flags() {
+    local mode="$1" preferred_ord="$2" index=0 ord flags="-c:s copy"
+
+    if [[ "$mode" == "all" ]]; then
+        for ord in $(probe_ordinals subtitle); do
+            if [[ "$(probe_field "$ord" codec_name)" == "mov_text" ]]; then
+                flags="$flags -c:s:${index} srt"
+            fi
+            index=$((index + 1))
+        done
+    elif [[ -n "$preferred_ord" ]]; then
+        if [[ "$(probe_field "$preferred_ord" codec_name)" == "mov_text" ]]; then
+            flags="-c:s srt"
+        fi
+    fi
+    echo "$flags"
+}
+
 # Longest duration among the streams that end up in the output. The container
 # duration is not usable here: it can be set by a longer track (e.g. a second
 # audio stream with trailing silence) that the mapping dropped.
@@ -505,32 +525,10 @@ case "$SUBTITLE_TRACK_MODE" in
         ;;
 esac
 
-# mov_text can't be copied into MKV; convert to srt. Checks the stream(s)
-# actually selected above, not s:0, since language preference may differ.
-if [[ "$SUBTITLE_TRACK_MODE" == "all" ]]; then
-    if [[ -n "$sub_map" ]]; then
-        has_mov_text=0
-        has_other=0
-        for sub_ord in $(probe_ordinals subtitle); do
-            if [[ "$(probe_field "$sub_ord" codec_name)" == "mov_text" ]]; then
-                has_mov_text=1
-            else
-                has_other=1
-            fi
-        done
-        if [[ $has_mov_text -eq 1 && $has_other -eq 1 ]]; then
-            echo "STATUS:Mixed subtitle codecs (mov_text and other) in 'all' mode; some subtitle tracks may fail to remux"
-        elif [[ $has_mov_text -eq 1 ]]; then
-            sub_codec="-c:s srt"
-            echo "STATUS:Subtitle codec mov_text incompatible with MKV, converting to srt"
-        fi
-    fi
-elif [[ -n "$sub_ord" ]]; then
-    sub_codec_name=$(probe_field "$sub_ord" codec_name)
-    if [[ "$sub_codec_name" == "mov_text" ]]; then
-        sub_codec="-c:s srt"
-        echo "STATUS:Subtitle codec mov_text incompatible with MKV, converting to srt"
-    fi
+# Subtitle streams are copied, except mov_text which cannot be muxed into MKV.
+sub_codec=$(subtitle_codec_flags "$SUBTITLE_TRACK_MODE" "$sub_ord")
+if [[ "$sub_codec" != "-c:s copy" ]]; then
+    echo "STATUS:Subtitle codec mov_text incompatible with MKV, converting to srt"
 fi
 
 # Ordinals of the streams the output will carry, for mapped_source_duration.
