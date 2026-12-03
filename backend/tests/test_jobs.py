@@ -1,7 +1,10 @@
 """Tests for job API endpoints."""
 
 import asyncio
+from datetime import datetime
+
 import httpx
+import pytest
 from .conftest import VIDEO_ROOT
 from sqlalchemy import select
 from app.config import settings
@@ -233,6 +236,69 @@ class TestBatchJobs:
         assert (
             "Converted outputs cannot be queued as sources" in response.json()["detail"]
         )
+
+
+class TestHistoryDateFilters:
+    @staticmethod
+    def _seed(created_at, completed_at=None, status="completed"):
+        async def seed():
+            async with AsyncSessionLocal() as db:
+                job = Job(
+                    source_file=str(VIDEO_ROOT / "dated.mkv"),
+                    output_file=str(VIDEO_ROOT / "dated_conv.mkv"),
+                    settings="{}",
+                    status=status,
+                    created_at=created_at,
+                    completed_at=completed_at,
+                )
+                db.add(job)
+                await db.commit()
+                await db.refresh(job)
+                return job.id
+
+        return asyncio.run(seed())
+
+    def test_clear_older_than_keeps_newer_same_day_jobs(self, client):
+        newer = self._seed(datetime(2026, 1, 2, 9), datetime(2026, 1, 2, 12))
+        older = self._seed(datetime(2026, 1, 1, 9), datetime(2026, 1, 1, 12))
+
+        response = client.delete(
+            "/api/jobs/history?older_than=2026-01-02T00:00:00.000Z"
+        )
+
+        assert response.status_code == 200
+        remaining = {job["id"] for job in client.get("/api/jobs").json()["jobs"]}
+        assert newer in remaining
+        assert older not in remaining
+
+    def test_date_to_covers_the_selected_day(self, client):
+        early = self._seed(datetime(2026, 1, 2, 0, 30))
+        late = self._seed(datetime(2026, 1, 2, 23, 30))
+        after = self._seed(datetime(2026, 1, 3, 0, 30))
+
+        ids = {
+            job["id"]
+            for job in client.get("/api/jobs?date_to=2026-01-02").json()["jobs"]
+        }
+
+        assert {early, late} <= ids
+        assert after not in ids
+
+    def test_date_from_starts_at_midnight(self, client):
+        inside = self._seed(datetime(2026, 1, 2, 0, 0))
+        outside = self._seed(datetime(2026, 1, 1, 23, 59))
+
+        ids = {
+            job["id"]
+            for job in client.get("/api/jobs?date_from=2026-01-02").json()["jobs"]
+        }
+
+        assert inside in ids
+        assert outside not in ids
+
+    @pytest.mark.parametrize("param", ["date_from", "date_to"])
+    def test_invalid_date_filter_is_rejected(self, client, param):
+        assert client.get(f"/api/jobs?{param}=yesterday").status_code == 422
 
 
 class TestRetryJob:

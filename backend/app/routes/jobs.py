@@ -4,6 +4,8 @@ import json
 import logging
 import asyncio
 import httpx
+import re
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 from typing import Optional, cast
@@ -37,6 +39,31 @@ _submission_lock = asyncio.Lock()
 async def _serialize_submissions():
     async with _submission_lock:
         yield
+
+
+_DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _parse_history_timestamp(value: str, param: str) -> tuple[datetime, bool]:
+    """Parse an ISO date or datetime into the naive UTC form the rows are stored in.
+
+    Comparing the raw query string with the stored timestamp made an ISO value
+    such as 2026-01-02T00:00:00Z sort after same-day rows with a space. The
+    second value says whether the input was a date without a time, which the
+    caller treats as the whole day.
+    """
+    text = value.strip()
+    try:
+        if _DATE_ONLY.fullmatch(text):
+            return datetime.combine(date.fromisoformat(text), time.min), True
+        if text.endswith(("Z", "z")):
+            text = f"{text[:-1]}+00:00"
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid {param} value") from exc
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed, False
 
 
 async def _validate_destination(db: AsyncSession, source_file: str) -> str:
@@ -439,10 +466,11 @@ async def list_jobs(
     ),
     preset_id: Optional[int] = Query(None, description="Filter by preset_id"),
     date_from: Optional[str] = Query(
-        None, description="Filter created_at from (ISO datetime)"
+        None, description="Filter created_at from (ISO date or datetime)"
     ),
     date_to: Optional[str] = Query(
-        None, description="Filter created_at to (ISO datetime)"
+        None,
+        description="Filter created_at to (ISO date or datetime, a date includes the whole day)",
     ),
     sort: str = Query(
         "created_at", description="Sort field (created_at, completed_at)"
@@ -495,9 +523,14 @@ async def list_jobs(
             query = query.where(Job.preset_id == preset_id)
 
         if date_from:
-            query = query.where(Job.created_at >= date_from)
+            bound, _ = _parse_history_timestamp(date_from, "date_from")
+            query = query.where(Job.created_at >= bound)
         if date_to:
-            query = query.where(Job.created_at <= date_to)
+            bound, date_only = _parse_history_timestamp(date_to, "date_to")
+            if date_only:
+                query = query.where(Job.created_at < bound + timedelta(days=1))
+            else:
+                query = query.where(Job.created_at <= bound)
 
         sort_col = getattr(Job, sort, Job.created_at)
         if order.lower() == "desc":
@@ -579,6 +612,8 @@ async def list_jobs(
             total=total,  # type: ignore
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error listing jobs: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -917,7 +952,7 @@ async def clear_all_jobs(
 
 @router.delete("/history")
 async def delete_history_older_than(
-    older_than: str = Query(..., description="ISO datetime cutoff"),
+    older_than: str = Query(..., description="ISO date or datetime cutoff"),
     db: AsyncSession = Depends(get_db),
 ):
     """Delete finished jobs older than a given timestamp."""
@@ -927,10 +962,11 @@ async def delete_history_older_than(
                 "DELETE", "/api/jobs/history", params={"older_than": older_than}
             )
 
+        cutoff, _ = _parse_history_timestamp(older_than, "older_than")
         result = await db.execute(
             delete(Job).where(
                 Job.status.in_(["completed", "failed", "cancelled"]),
-                Job.completed_at < older_than,
+                Job.completed_at < cutoff,
             )
         )
         deleted_count = result.rowcount  # type: ignore
@@ -939,6 +975,8 @@ async def delete_history_older_than(
         logger.info(f"Deleted {deleted_count} history jobs older than {older_than}")
         return {"deleted_count": deleted_count}
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error deleting history: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
