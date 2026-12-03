@@ -55,7 +55,12 @@ def _run_subtitle_codec_flags(probe: str, mode: str, preferred_ord: str = "") ->
     script = WRAPPER.read_text()
     functions = "\n".join(
         _function_body(script, name)
-        for name in ("probe_get", "probe_field", "probe_ordinals", "subtitle_codec_flags")
+        for name in (
+            "probe_get",
+            "probe_field",
+            "probe_ordinals",
+            "subtitle_codec_flags",
+        )
     )
     command = (
         f"PROBE=$(cat <<'PROBE_EOF'\n{probe}\nPROBE_EOF\n)\n"
@@ -109,13 +114,51 @@ def test_mixed_subtitle_codecs_are_no_longer_only_a_warning():
     assert "some subtitle tracks may fail to remux" not in WRAPPER.read_text()
 
 
+@pytest.mark.parametrize(
+    "source,output,expected",
+    [
+        ("", "10", "unknown"),
+        ("N/A", "10", "unknown"),
+        ("0", "10", "unknown"),
+        ("", "", "mismatch"),
+        ("", "N/A", "mismatch"),
+        ("N/A", "0", "mismatch"),
+        ("10", "", "mismatch"),
+        ("10", "N/A", "mismatch"),
+        ("10", "9.5", "ok"),
+        ("10", "11.5", "ok"),
+        ("10", "12.5", "mismatch"),
+    ],
+)
+def test_duration_check_only_fails_on_a_real_mismatch(source, output, expected):
+    fn = _function_body(WRAPPER.read_text(), "duration_check")
+    result = subprocess.run(
+        ["bash", "-c", fn + '\nduration_check "$1" "$2"', "-", source, output],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == expected
+
+
+def test_unknown_source_duration_keeps_the_muxed_file():
+    script = WRAPPER.read_text()
+
+    assert 'if [[ "$duration_state" == "unknown" ]]; then' in script
+    assert "keeping the muxed file" in script
+    # The failure path must stay for a genuine mismatch.
+    assert 'elif [[ "$duration_state" != "ok" ]]; then' in script
+
+
 def test_video_only_sources_are_supported():
     """Silent films must convert; only the audio branch is optional."""
     script = WRAPPER.read_text()
 
     assert "ERROR:No audio streams found" not in script
     assert "No audio streams found; converting video only" in script
-    assert "if [[ $has_audio -eq 1 ]]; then\n    { measure_and_encode_audio; }" in script
+    assert (
+        "if [[ $has_audio -eq 1 ]]; then\n    { measure_and_encode_audio; }" in script
+    )
     # The muxer takes the audio branch only when it exists.
     assert 'mux_inputs=("$tmp_video")' in script
     assert '[[ $has_audio -eq 1 ]] && mux_inputs+=("$tmp_audio")' in script

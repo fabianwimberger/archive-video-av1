@@ -203,6 +203,21 @@ subtitle_codec_flags() {
     echo "$flags"
 }
 
+# Compares the muxed output with the streams that went into it. An unknown
+# source duration is not a failure: the mux has already produced the file.
+duration_check() {
+    local source="$1" output="$2"
+    awk -v source="$source" -v output="$output" 'BEGIN {
+        numeric = "^[0-9]+(\\.[0-9]+)?$"
+        # The muxed file itself must always be probeable, whatever the source.
+        if (output !~ numeric || output <= 0) { print "mismatch"; exit }
+        if (source !~ numeric || source <= 0) { print "unknown"; exit }
+        delta = source - output
+        if (delta < 0) delta = -delta
+        print (delta <= 2) ? "ok" : "mismatch"
+    }'
+}
+
 # Longest duration among the streams that end up in the output. The container
 # duration is not usable here: it can be set by a longer track (e.g. a second
 # audio stream with trailing silence) that the mapping dropped.
@@ -764,13 +779,15 @@ match_source_permissions "$pending_output"
 
 output_duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$pending_output" 2>/dev/null)
 source_duration=$(mapped_source_duration)
-duration_valid=$(awk -v source="$source_duration" -v output="$output_duration" 'BEGIN { delta=source-output; if (delta<0) delta=-delta; print (source>0 && output>0 && delta<=2) ? 1 : 0 }')
+duration_state=$(duration_check "$source_duration" "$output_duration")
 if [[ $mkvmerge_status -gt 1 || ! -s "$pending_output" ]]; then
     echo "STATUS:mkvmerge failed (exit status $mkvmerge_status)"
     echo "ERROR:Failed to finalize output file"
     exit 1
 fi
-if [[ "$duration_valid" != 1 ]]; then
+if [[ "$duration_state" == "unknown" ]]; then
+    echo "STATUS:Source duration is unknown (output ${output_duration:-unknown}s); keeping the muxed file"
+elif [[ "$duration_state" != "ok" ]]; then
     echo "STATUS:Duration mismatch after mux: mapped source ${source_duration:-unknown}s vs output ${output_duration:-unknown}s"
     echo "ERROR:Failed to finalize output file"
     exit 1
