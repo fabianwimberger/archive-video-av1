@@ -1,5 +1,25 @@
 # syntax=docker/dockerfile:1
-FROM ubuntu:26.10 AS codec-source
+# Digest-pinned so a rebuild of the same commit uses the same base image.
+ARG UBUNTU_IMAGE="ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd"
+# Fixed archive snapshot: every package in both stages resolves to the same
+# versions no matter when the image is built.
+ARG APT_SNAPSHOT="20261201T000000Z"
+
+# The minimal image ships no trust store. This bundle was taken from the same
+# snapshot and lets apt reach it over HTTPS; the snapshot's ca-certificates
+# package then replaces it, so no package comes from the moving archive.
+FROM ${UBUNTU_IMAGE} AS packages
+ARG APT_SNAPSHOT
+ENV DEBIAN_FRONTEND=noninteractive
+COPY docker/ubuntu-ca-certificates.crt /usr/local/share/ca-certificates-bootstrap.crt
+RUN set -eu; \
+    sed -i "s|http://archive.ubuntu.com/ubuntu/|https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/|; s|http://security.ubuntu.com/ubuntu/|https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/|" /etc/apt/sources.list.d/ubuntu.sources; \
+    apt-get -o Acquire::https::CaInfo=/usr/local/share/ca-certificates-bootstrap.crt update -qq; \
+    apt-get -o Acquire::https::CaInfo=/usr/local/share/ca-certificates-bootstrap.crt install -y -qq --no-install-recommends ca-certificates; \
+    apt-get update -qq; \
+    rm -rf /var/lib/apt/lists/*
+
+FROM packages AS codec-source
 
 ARG FFMPEG_VERSION="9.1"
 ARG OPUS_VERSION="1.6.1"
@@ -17,7 +37,6 @@ ARG SVT_AV1_SHA256="95ce8fc2381ba707e65ac8b9b2e165915bfbe9cd4d2f7b0f58d64ce31bd9
 ENV PGO_DIR="/build/profiles"
 ENV ARCH_FLAGS=${ARCH_FLAGS}
 ENV ENABLE_LTO=${ENABLE_LTO}
-ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     build-essential gcc-16 g++-16 cmake nasm pkg-config \
@@ -94,19 +113,17 @@ RUN echo "=== Checking profile availability ==="; \
     echo "=== Stripping binaries ==="; \
     strip /usr/local/bin/ffmpeg /usr/local/bin/ffprobe || { echo "ERROR: Failed to strip binaries"; exit 1; }
 
-FROM ubuntu:26.10 AS runtime-packages
+FROM packages AS runtime-packages
 ENV PYTHONUNBUFFERED=1 \
     PATH="/app/venv/bin:$PATH" \
     LC_ALL=C.UTF-8 \
-    LANG=C.UTF-8 \
-    DEBIAN_FRONTEND=noninteractive
+    LANG=C.UTF-8
 WORKDIR /app
 
 # Fetch the Ubuntu packaging and patches for the GPL tools installed here.
 RUN set -eu; \
     sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources; \
     apt-get update -qq; \
-    apt-get upgrade -y -qq; \
     apt-get install -y -qq --no-install-recommends python3 python3-venv ca-certificates mkvtoolnix bash util-linux; \
     mkdir -p /usr/share/source/archive-video-av1/ubuntu; \
     cd /usr/share/source/archive-video-av1/ubuntu; \
@@ -132,7 +149,7 @@ COPY LICENSE DOCKER_LICENSES.md /usr/share/licenses/archive-video-av1/
 # uv is mounted for this step only, so it doesn't end up in the image.
 COPY pyproject.toml uv.lock ./
 COPY backend/app/ /app/backend/app/
-RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7,source=/uv,target=/bin/uv \
+RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490,source=/uv,target=/bin/uv \
     UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
     UV_PYTHON=python3 UV_PROJECT_ENVIRONMENT=/app/venv \
     uv sync --frozen --no-editable --no-cache \
