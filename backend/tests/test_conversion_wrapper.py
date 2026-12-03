@@ -308,6 +308,138 @@ def test_output_mode_falls_back_to_configured_mode(tmp_path):
     assert target.stat().st_mode & 0o777 == 0o664
 
 
+@pytest.mark.parametrize(
+    "value,finite",
+    [
+        ("-23.5", True),
+        ("-70.0", True),
+        ("0", True),
+        ("12", True),
+        ("inf", False),
+        ("-inf", False),
+        ("nan", False),
+        ("", False),
+        ("-inf dB", False),
+    ],
+)
+def test_loudnorm_measurements_must_be_finite(value, finite):
+    script = WRAPPER.read_text()
+    fn = _function_body(script, "is_finite_number")
+    result = subprocess.run(
+        ["bash", "-c", fn + '\nis_finite_number "$1"', "-", value],
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is finite
+
+
+def _loudnorm_json(input_i: str) -> str:
+    return (
+        "{\n"
+        f'  "input_i" : "{input_i}",\n'
+        '  "input_tp" : "-2.50",\n'
+        '  "input_lra" : "7.00",\n'
+        '  "input_thresh" : "-33.50",\n'
+        '  "output_thresh" : "-33.50",\n'
+        '  "normalization_type" : "linear",\n'
+        '  "target_offset" : "0.10"\n'
+        "}\n"
+    )
+
+
+def _run_audio_branch(tmp_path, measurements: dict[str, str]):
+    """Run measure_and_encode_audio with a stubbed ffmpeg.
+
+    measurements maps the source stream index to its loudnorm JSON; a stream
+    without an entry produces no measurement output at all.
+    """
+    bin_dir = tmp_path / "bin"
+    json_dir = tmp_path / "json"
+    calls = tmp_path / "calls"
+    json_dir.mkdir()
+    for idx, payload in measurements.items():
+        (json_dir / f"{idx}.json").write_text(payload)
+    _stub(
+        bin_dir,
+        "ffmpeg",
+        'echo "$*" >> "$CALLS"\n'
+        'idx=""\n'
+        'prev=""\n'
+        'for a in "$@"; do\n'
+        '    [ "$prev" = "-map" ] && idx="${a#0:}"\n'
+        '    prev="$a"\n'
+        "done\n"
+        'if [[ "$*" == *print_format=json* ]]; then\n'
+        '    [ -f "$JSON_DIR/$idx.json" ] && cat "$JSON_DIR/$idx.json" >&2\n'
+        "    exit 0\n"
+        "fi\n"
+        'for a in "$@"; do out="$a"; done\n'
+        'printf audio > "$out"\n'
+        "exit 0",
+    )
+
+    function_sources = "\n".join(
+        _function_body(WRAPPER.read_text(), name)
+        for name in ("is_finite_number", "measure_and_encode_audio")
+    )
+    command = (
+        "exec 3>&1\n"
+        f'INPUT_FILE="{tmp_path}/source.mkv"\n'
+        'TARGET_I="-20"\nTARGET_TP="-2"\nTARGET_LRA="13"\n'
+        'AUDIO_BITRATE="64k"\n'
+        'audio_map="-map 0:a"\n'
+        "audio_indices=(1 2 3)\n"
+        f'tmp_audio="{tmp_path}/audio.tmp"\n'
+        f'AUDIO_CMD_FILE="{tmp_path}/audio.cmd"\n'
+        f'LOUDNORM_JSON="{tmp_path}/loudnorm.json"\n'
+        f"{function_sources}\n"
+        "measure_and_encode_audio\n"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "CALLS": str(calls),
+            "JSON_DIR": str(json_dir),
+        },
+    )
+    return result, calls.read_text().splitlines()
+
+
+def _stream_filter(command_line: str, stream: int) -> str:
+    tokens = command_line.split()
+    return tokens[tokens.index(f"-filter:a:{stream}") + 1]
+
+
+def test_non_finite_measurement_still_downmixes_and_keeps_indices(tmp_path):
+    measurements = {
+        "1": _loudnorm_json("-23.50"),
+        "2": _loudnorm_json("-inf"),
+        "3": _loudnorm_json("-31.00"),
+    }
+    result, call_lines = _run_audio_branch(tmp_path, measurements)
+    encode_line = next(line for line in call_lines if "-f matroska" in line)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Audio stream 2 loudnorm measurement is not finite" in result.stdout
+    assert "normalization on 2 of 3 track(s)" in result.stdout
+
+    # The silent track keeps its stereo downmix but never sees measured values.
+    assert _stream_filter(encode_line, 1) == "aformat=channel_layouts=stereo"
+    # Later tracks keep their own (shifted) output positions.
+    assert "measured_I=-23.50" in _stream_filter(encode_line, 0)
+    assert "measured_I=-31.00" in _stream_filter(encode_line, 2)
+
+
+def test_missing_measurement_still_fails_the_job(tmp_path):
+    result, _ = _run_audio_branch(tmp_path, {"1": _loudnorm_json("-23.50")})
+
+    assert result.returncode == 1
+    assert "Failed to parse loudnorm measurements for stream 2" in result.stdout
+
+
 def test_wrapper_applies_source_permissions_before_publishing():
     script = WRAPPER.read_text()
     assert script.index('match_source_permissions "$pending_output"') < script.index(

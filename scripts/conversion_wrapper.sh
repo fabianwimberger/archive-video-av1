@@ -177,6 +177,12 @@ stream_duration() {
     fi
 }
 
+# loudnorm reports -inf/nan for silent or malformed tracks; the encode pass
+# rejects those values, so they must never reach the filter chain.
+is_finite_number() {
+    [[ "$1" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]
+}
+
 # Longest duration among the streams that end up in the output. The container
 # duration is not usable here: it can be set by a longer track (e.g. a second
 # audio stream with trailing silence) that the mapping dropped.
@@ -596,7 +602,7 @@ TARGET_LRA="13"
 exec 3>&1
 
 measure_and_encode_audio() {
-    local af_filter="" filter_idx=0 idx
+    local af_filter="" filter_idx=0 idx normalized_count=0
 
     for idx in "${audio_indices[@]}"; do
         nice -n 10 ffmpeg -hide_banner -i "$INPUT_FILE" -map 0:$idx \
@@ -616,13 +622,25 @@ measure_and_encode_audio() {
             return 1
         fi
 
+        if ! is_finite_number "$MEASURED_I" || ! is_finite_number "$MEASURED_TP" \
+            || ! is_finite_number "$MEASURED_LRA" || ! is_finite_number "$MEASURED_THRESH" \
+            || ! is_finite_number "$TARGET_OFFSET"; then
+            echo "STATUS:Audio stream $idx loudnorm measurement is not finite (I:${MEASURED_I} TP:${MEASURED_TP} LRA:${MEASURED_LRA}); encoding it without normalization" >&3
+            # Keep the stereo downmix; only the normalization pass is skipped.
+            af_filter="${af_filter} -filter:a:${filter_idx} aformat=channel_layouts=stereo"
+            # The stream keeps its output position, so later tracks' filter indices stay aligned.
+            filter_idx=$((filter_idx + 1))
+            continue
+        fi
+
         echo "STATUS:Audio stream $idx measurements - I:${MEASURED_I} LUFS, TP:${MEASURED_TP} dBTP, LRA:${MEASURED_LRA} LU" >&3
 
         af_filter="${af_filter} -filter:a:${filter_idx} aformat=channel_layouts=stereo,loudnorm=I=${TARGET_I}:TP=${TARGET_TP}:LRA=${TARGET_LRA}:linear=true:measured_I=${MEASURED_I}:measured_TP=${MEASURED_TP}:measured_LRA=${MEASURED_LRA}:measured_thresh=${MEASURED_THRESH}:offset=${TARGET_OFFSET}"
+        normalized_count=$((normalized_count + 1))
         filter_idx=$((filter_idx + 1))
     done
 
-    echo "STATUS:Audio: two-pass normalization on ${#audio_indices[@]} track(s) (target: ${TARGET_I} LUFS, ${TARGET_TP} dBTP, ${TARGET_LRA} LU)" >&3
+    echo "STATUS:Audio: two-pass normalization on ${normalized_count} of ${#audio_indices[@]} track(s) (target: ${TARGET_I} LUFS, ${TARGET_TP} dBTP, ${TARGET_LRA} LU)" >&3
 
     local ffmpeg_cmd_a="ffmpeg -i \"$INPUT_FILE\" $audio_map -map_chapters -1 -vn -sn -dn $af_filter -c:a libopus -b:a $AUDIO_BITRATE -f matroska -y \"$tmp_audio\""
     echo "$ffmpeg_cmd_a" > "$AUDIO_CMD_FILE"
