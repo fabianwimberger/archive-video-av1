@@ -27,7 +27,7 @@ from app.models.schemas import (
 )
 from app.services.job_queue import job_queue
 from app.services.conversion_service import conversion_service
-from app.utils.validation import validate_conversion_settings
+from app.utils.validation import validate_conversion_settings, validate_preset_name
 from app.utils.file_safety import validate_source_path
 
 logger = logging.getLogger(__name__)
@@ -828,6 +828,12 @@ async def save_job_as_preset(
 
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
+
+        # Same format rules as the preset API; this path predates them.
+        try:
+            validate_preset_name(name)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         from app.routes.presets import _check_name_collision
 

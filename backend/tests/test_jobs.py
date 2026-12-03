@@ -334,6 +334,15 @@ class TestSaveJobAsPreset:
         assert response.status_code == 200
         assert response.json()["name"] == "FromJob"
 
+    @pytest.mark.parametrize("name", ["", "<script>alert(1)</script>"])
+    def test_save_job_as_preset_validates_the_name(self, seeded_client, name):
+        payload = {"source_file": str(VIDEO_ROOT / "test.mkv"), "preset_id": 1}
+        job_id = seeded_client.post("/api/jobs", json=payload).json()["job_ids"][0]
+
+        response = seeded_client.post(f"/api/jobs/{job_id}/save-as-preset?name={name}")
+
+        assert response.status_code == 422
+
 
 class TestClearJobs:
     def test_clear_queued(self, seeded_client):
