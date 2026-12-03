@@ -5,6 +5,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      # PGO training samples; an empty directory for non-PGO builds.
+      additional_contexts:
+        samples: ${SAMPLES_CONTEXT:-./sample}
       args:
         ENABLE_PGO: "true"
         ARCH_FLAGS: "-march=native"

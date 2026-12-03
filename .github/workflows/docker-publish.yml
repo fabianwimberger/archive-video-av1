@@ -72,6 +72,9 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          # Publishing builds without PGO, so no training samples are needed.
+          build-contexts: |
+            samples=./docker/samples
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

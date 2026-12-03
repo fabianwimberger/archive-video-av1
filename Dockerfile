@@ -79,8 +79,9 @@ RUN if [ "$ENABLE_PGO" = "true" ]; then \
         /build/build.sh pgo-generate; \
     fi
 
-# Copy samples after Layer 1, so a sample change doesn't invalidate it too.
-COPY sample/ /build/samples/
+# Samples come from the named build context "samples" (empty when PGO is off),
+# so a normal build neither sends nor stores the multi-gigabyte directory.
+COPY --from=samples . /build/samples/
 
 # Layer 2: Run PGO training (rebuilds if samples change)
 RUN if [ "$ENABLE_PGO" = "true" ]; then \
@@ -143,17 +144,15 @@ COPY Dockerfile /usr/share/source/archive-video-av1/
 COPY scripts/build.sh /usr/share/source/archive-video-av1/scripts/
 COPY LICENSE DOCKER_LICENSES.md /usr/share/licenses/archive-video-av1/
 
-# The package is installed from the repository layout, then the app is
-# placed where it runs from: it resolves alembic.ini and the frontend
-# relative to its own location.
+# Only the dependencies come from the lock file; the app itself is copied
+# once, where it runs from and resolves alembic.ini and the frontend.
 # uv is mounted for this step only, so it doesn't end up in the image.
 COPY pyproject.toml uv.lock ./
-COPY backend/app/ /app/backend/app/
 RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490,source=/uv,target=/bin/uv \
     UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
     UV_PYTHON=python3 UV_PROJECT_ENVIRONMENT=/app/venv \
-    uv sync --frozen --no-editable --no-cache \
-    && rm -rf /app/backend /app/build \
+    uv sync --frozen --no-install-project --no-cache \
+    && rm -rf /app/build \
     && mkdir -p /app/data /app/temp
 COPY backend/app/ /app/app/
 
