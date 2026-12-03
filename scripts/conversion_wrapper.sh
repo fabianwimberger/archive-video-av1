@@ -448,27 +448,36 @@ preferred_audio=$(find_preferred_stream "$audio_streams" "$PREFERRED_AUDIO_LANGU
 first_audio=$(first_stream "$audio_streams")
 audio_idx="${preferred_audio:-$first_audio}"
 
-if [[ -z "$audio_idx" ]]; then
-    echo "ERROR:No audio streams found"
-    exit 1
-fi
-
+# Silent films are valid sources: the audio branch is optional, the mode is not.
+has_audio=0
+audio_map=""
+audio_indices=()
 case "$AUDIO_TRACK_MODE" in
     preferred)
-        audio_map="-map 0:$audio_idx"
-        audio_indices=("$audio_idx")
-        echo "STATUS:Audio track mode: preferred (stream $audio_idx)"
+        if [[ -n "$audio_idx" ]]; then
+            has_audio=1
+            audio_map="-map 0:$audio_idx"
+            audio_indices=("$audio_idx")
+            echo "STATUS:Audio track mode: preferred (stream $audio_idx)"
+        fi
         ;;
     all)
-        audio_map="-map 0:a"
-        mapfile -t audio_indices <<< "$(awk -F',' 'NF && $1 != "" { print $1 }' <<< "$audio_streams")"
-        echo "STATUS:Audio track mode: all (${#audio_indices[@]} track(s))"
+        if [[ -n "$audio_idx" ]]; then
+            has_audio=1
+            audio_map="-map 0:a"
+            mapfile -t audio_indices <<< "$(awk -F',' 'NF && $1 != "" { print $1 }' <<< "$audio_streams")"
+            echo "STATUS:Audio track mode: all (${#audio_indices[@]} track(s))"
+        fi
         ;;
     *)
         echo "ERROR:Invalid AUDIO_TRACK_MODE '$AUDIO_TRACK_MODE' (expected preferred or all)"
         exit 1
         ;;
 esac
+
+if [[ $has_audio -eq 0 ]]; then
+    echo "STATUS:No audio streams found; converting video only"
+fi
 
 subtitle_info=$(probe_stream_list subtitle)
 sub_map=""
@@ -691,22 +700,28 @@ pid_v=$!
 
 # Branch A: audio measurement + encode, fully redirected to a log file so it
 # can't leak a stray line into branch V's progress output.
-{ measure_and_encode_audio; } > "$audio_log" 2>&1 &
-pid_a=$!
+if [[ $has_audio -eq 1 ]]; then
+    { measure_and_encode_audio; } > "$audio_log" 2>&1 &
+    pid_a=$!
 
-# Fail fast: stop the other branch as soon as either one fails, rather than
-# waiting out its full encode first. wait -n needs bash >= 5.1.
-wait -n $pid_v $pid_a
-first_rc=$?
-if [[ $first_rc -ne 0 ]]; then
-    trap '' SIGTERM SIGINT
-    kill_all
+    # Fail fast: stop the other branch as soon as either one fails, rather than
+    # waiting out its full encode first. wait -n needs bash >= 5.1.
+    wait -n $pid_v $pid_a
+    first_rc=$?
+    if [[ $first_rc -ne 0 ]]; then
+        trap '' SIGTERM SIGINT
+        kill_all
+    fi
+
+    wait $pid_v
+    rc_v=$?
+    wait $pid_a
+    rc_a=$?
+else
+    wait $pid_v
+    rc_v=$?
+    rc_a=0
 fi
-
-wait $pid_v
-rc_v=$?
-wait $pid_a
-rc_a=$?
 
 if [[ $rc_v -ne 0 || $rc_a -ne 0 ]]; then
     [[ $rc_v -ne 0 ]] && echo "ERROR:Video encoding failed"
@@ -724,6 +739,7 @@ if [[ $rc_v -ne 0 || $rc_a -ne 0 ]]; then
 fi
 
 FFMPEG_CMD_A=$(cat "$AUDIO_CMD_FILE" 2>/dev/null)
+[[ $has_audio -eq 0 ]] && FFMPEG_CMD_A="no audio stream in source"
 rm -f "$AUDIO_CMD_FILE" "$audio_log"
 
 # --- FINALIZATION ---
@@ -739,9 +755,11 @@ FFMPEG_CMD_XML_V=$(printf '%s' "$FFMPEG_CMD_V" | sed 's/&/\&amp;/g; s/</\&lt;/g;
 FFMPEG_CMD_XML_A=$(printf '%s' "$FFMPEG_CMD_A" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')
 printf '<?xml version="1.0" encoding="UTF-8"?>\n<Tags>\n  <Tag>\n    <Simple>\n      <Name>ENCODER_SETTINGS</Name>\n      <String>%s\n%s</String>\n    </Simple>\n  </Tag>\n</Tags>\n' "$FFMPEG_CMD_XML_V" "$FFMPEG_CMD_XML_A" > "$TAGS_XML"
 
-# Use mkvmerge to join the two branches, calculate BPS tags, and embed encoding metadata
+# Use mkvmerge to join the branches, calculate BPS tags, and embed encoding metadata
 pending_output=$(mktemp "${output_dir}/.$(basename "$OUTPUT_FILE").XXXXXXXX.tmp") || exit 1
-mkvmerge -o "$pending_output" --global-tags "$TAGS_XML" "$tmp_video" "$tmp_audio" >/dev/null 2>&1
+mux_inputs=("$tmp_video")
+[[ $has_audio -eq 1 ]] && mux_inputs+=("$tmp_audio")
+mkvmerge -o "$pending_output" --global-tags "$TAGS_XML" "${mux_inputs[@]}" >/dev/null 2>&1
 mkvmerge_status=$?
 rm -f "$TAGS_XML" "$tmp_video" "$tmp_audio"
 match_source_permissions "$pending_output"

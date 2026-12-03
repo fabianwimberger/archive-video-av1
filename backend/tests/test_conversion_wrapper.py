@@ -51,6 +51,18 @@ def test_all_track_modes_are_supported():
     assert "none)" in script
 
 
+def test_video_only_sources_are_supported():
+    """Silent films must convert; only the audio branch is optional."""
+    script = WRAPPER.read_text()
+
+    assert "ERROR:No audio streams found" not in script
+    assert "No audio streams found; converting video only" in script
+    assert "if [[ $has_audio -eq 1 ]]; then\n    { measure_and_encode_audio; }" in script
+    # The muxer takes the audio branch only when it exists.
+    assert 'mux_inputs=("$tmp_video")' in script
+    assert '[[ $has_audio -eq 1 ]] && mux_inputs+=("$tmp_audio")' in script
+
+
 def test_pgo_training_uses_preferred_audio_stream():
     script = BUILD_SCRIPT.read_text()
 
