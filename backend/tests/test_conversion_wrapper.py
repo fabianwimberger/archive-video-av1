@@ -272,6 +272,15 @@ def test_pgo_training_uses_preferred_audio_stream():
     )
 
 
+def test_pgo_training_checks_the_crop_detection_status():
+    """A failing instrumented ffmpeg must not look like a crop miss."""
+    script = BUILD_SCRIPT.read_text()
+
+    assert 'if ! crop_log=$(ffmpeg -hide_banner -ss "$train_ss"' in script
+    assert "Crop detection could not run" in script
+    assert 'crop=$(echo "$crop_log"' in script
+
+
 def test_only_video_branch_emits_progress():
     script = WRAPPER.read_text()
 
