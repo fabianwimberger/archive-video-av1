@@ -20,6 +20,9 @@ OUTPUT_FILE_MODE="${OUTPUT_FILE_MODE:-0644}"
 PUID="${PUID:-}"
 PGID="${PGID:-}"
 
+# Cover images extracted for the final mux; cleaned up with the work directory.
+cover_files=()
+
 # --- TRAP SIGNALS ---
 
 # pkill -P $$ would miss branch A's ffmpeg (a backgrounded subshell's child,
@@ -35,7 +38,7 @@ cleanup() {
     echo "STATUS:Stopping conversion..."
     kill_all
 
-    for f in "$tmp_video" "$tmp_audio" "$audio_log" "$AUDIO_CMD_FILE" "$LOUDNORM_JSON" "$TAGS_XML"; do
+    for f in "$tmp_video" "$tmp_audio" "$audio_log" "$AUDIO_CMD_FILE" "$LOUDNORM_JSON" "$TAGS_XML" "${cover_files[@]}"; do
         [[ -n "$f" && -f "$f" ]] && rm -f "$f"
     done
 
@@ -44,7 +47,7 @@ cleanup() {
 trap cleanup SIGTERM SIGINT
 
 cleanup_files() {
-    for f in "$tmp_video" "$tmp_audio" "$audio_log" "$AUDIO_CMD_FILE" "$LOUDNORM_JSON" "$TAGS_XML" "$pending_output"; do
+    for f in "$tmp_video" "$tmp_audio" "$audio_log" "$AUDIO_CMD_FILE" "$LOUDNORM_JSON" "$TAGS_XML" "$pending_output" "${cover_files[@]}"; do
         [[ -n "$f" ]] && rm -f -- "$f"
     done
     [[ -n "$work_dir" ]] && rmdir -- "$work_dir" 2>/dev/null
@@ -272,7 +275,7 @@ LOUDNORM_JSON="${work_dir}/loudnorm.json"
 
 # One ffprobe call for everything below, instead of once per field.
 PROBE=$(ffprobe -v error \
-    -show_entries "format=duration,start_time:stream=index,codec_type,codec_name,duration,width,height,nb_frames,r_frame_rate,start_time,color_transfer,color_primaries,color_space:stream_tags=language,DURATION" \
+    -show_entries "format=duration,start_time:stream=index,codec_type,codec_name,duration,width,height,nb_frames,r_frame_rate,start_time,color_transfer,color_primaries,color_space:stream_disposition=attached_pic:stream_tags=language,DURATION" \
     -of flat "$INPUT_FILE" 2>/dev/null)
 
 if [[ -z "$PROBE" ]]; then
@@ -280,10 +283,76 @@ if [[ -z "$PROBE" ]]; then
     exit 1
 fi
 
-video_ord=$(probe_ordinals video | head -1)
+# The main video is the first stream that is not cover art; a cover image is an
+# attached_pic video stream and is attached separately below.
+select_main_video_ord() {
+    local ord
+    for ord in $(probe_ordinals video); do
+        if [[ "$(probe_field "$ord" disposition.attached_pic)" != "1" ]]; then
+            echo "$ord"
+            return
+        fi
+    done
+}
+
+select_cover_ords() {
+    local ord main
+    main=$(select_main_video_ord)
+    for ord in $(probe_ordinals video); do
+        [[ "$ord" == "$main" ]] && continue
+        [[ "$(probe_field "$ord" disposition.attached_pic)" == "1" ]] && echo "$ord"
+    done
+}
+
+video_ord=$(select_main_video_ord)
 if [[ -z "$video_ord" ]]; then
     echo "ERROR:No video stream found"
     exit 1
+fi
+# Mapped by stream index: the probe ordinal is that index for well-formed files.
+video_map=$(probe_field "$video_ord" index)
+
+# Cover art is a separate attached_pic stream. Matroska keeps it as an
+# attachment, so it is extracted and attached at finalization instead of being
+# encoded with the main video.
+cover_map=""
+cover_codecs=""
+cover_count=0
+cover_streams=0
+cover_attach_args=()
+for probe_ord in $(select_cover_ords); do
+    cover_count=$((cover_count + 1))
+    case "$(probe_field "$probe_ord" codec_name)" in
+        mjpeg) cover_ext=jpg; cover_mime=image/jpeg ;;
+        png) cover_ext=png; cover_mime=image/png ;;
+        gif) cover_ext=gif; cover_mime=image/gif ;;
+        webp) cover_ext=webp; cover_mime=image/webp ;;
+        bmp) cover_ext=bmp; cover_mime=image/bmp ;;
+        tiff) cover_ext=tiff; cover_mime=image/tiff ;;
+        *) cover_ext=""; cover_mime="" ;;
+    esac
+    cover_file=""
+    if [[ -n "$cover_ext" ]]; then
+        cover_file="${work_dir}/cover_${cover_count}.${cover_ext}"
+        # Registered before the write so an interrupted extraction leaves no file.
+        cover_files+=("$cover_file")
+        if ! ffmpeg -v error -i "$INPUT_FILE" -map 0:$probe_ord -frames:v 1 -c copy -y "$cover_file" 2>/dev/null \
+            || [[ ! -s "$cover_file" ]]; then
+            rm -f -- "$cover_file"
+            cover_file=""
+        fi
+    fi
+    if [[ -n "$cover_file" ]]; then
+        cover_attach_args+=("--attachment-name" "cover_${cover_count}.${cover_ext}" "--attachment-mime-type" "$cover_mime" "--attach-file" "$cover_file")
+    else
+        # Without a usable image file the stream is copied instead of lost.
+        cover_streams=$((cover_streams + 1))
+        cover_map="${cover_map} -map 0:${probe_ord}"
+        cover_codecs="${cover_codecs} -c:v:${cover_streams} copy"
+    fi
+done
+if [[ $cover_count -gt 0 ]]; then
+    echo "STATUS:Copying ${cover_count} attached cover image(s)"
 fi
 
 TOTAL_FRAMES=$(get_total_frames "$video_ord")
@@ -468,7 +537,8 @@ if [[ $is_av1 -eq 0 ]]; then
 fi
 
 # Build video filter string (skip entirely when copying the video stream,
-# since -vf is incompatible with -c:v copy)
+# since a filter is incompatible with -c:v copy). It targets stream 0 only so a
+# copied cover image is never fed through the filter graph.
 vf_parts=""
 [[ -n "$crop" ]] && vf_parts="$crop"
 [[ -n "$scale_filter" ]] && { [[ -n "$vf_parts" ]] && vf_parts="${vf_parts},${scale_filter}" || vf_parts="$scale_filter"; }
@@ -476,7 +546,7 @@ if [[ $is_av1 -eq 0 ]]; then
     [[ -n "$vf_parts" ]] && vf_parts="${vf_parts},format=yuv420p10le" || vf_parts="format=yuv420p10le"
 fi
 vf=""
-[[ -n "$vf_parts" ]] && vf="-vf $vf_parts"
+[[ -n "$vf_parts" ]] && vf="-filter:v:0 $vf_parts"
 
 audio_streams=$(probe_stream_list audio)
 preferred_audio=$(find_preferred_stream "$audio_streams" "$PREFERRED_AUDIO_LANGUAGES")
@@ -696,18 +766,21 @@ echo "STAGE:encoding"
 echo "STATUS:Encoding video and audio concurrently..."
 
 # Build the video-branch ffmpeg command (stored in MKV metadata for reproducibility)
-FFMPEG_CMD_V="ffmpeg -i \"$INPUT_FILE\" -map 0:v:0 $sub_map -an -dn $vf $video_params $color_flags $sub_codec -f matroska -y \"$tmp_video\""
+# Fonts and cover files travel with the subtitles as wrapped attachments.
+FFMPEG_CMD_V="ffmpeg -i \"$INPUT_FILE\" -map 0:$video_map -map 0:t?${cover_map} $sub_map -an -dn $vf $video_params $color_flags $sub_codec $cover_codecs -c:t copy -f matroska -y \"$tmp_video\""
 echo "CMD:$FFMPEG_CMD_V"
 
-# Branch V: video (+ subtitles). The only process permitted to write to the
-# wrapper's own stdout - its -progress output drives the UI's progress bar.
+# Branch V: video (+ subtitles + attachments). The only process permitted to
+# write to the wrapper's own stdout - its -progress output drives the progress bar.
 nice -n 10 ffmpeg -v quiet -progress - -nostats \
     -i "$INPUT_FILE" \
-    -map 0:v:0 $sub_map -an -dn \
+    -map 0:$video_map -map 0:t? $cover_map $sub_map -an -dn \
     $vf \
     $video_params \
     $color_flags \
     $sub_codec \
+    $cover_codecs \
+    -c:t copy \
     -f matroska -y "$tmp_video" 2>&1 &
 pid_v=$!
 
@@ -772,7 +845,7 @@ printf '<?xml version="1.0" encoding="UTF-8"?>\n<Tags>\n  <Tag>\n    <Simple>\n 
 pending_output=$(mktemp "${output_dir}/.$(basename "$OUTPUT_FILE").XXXXXXXX.tmp") || exit 1
 mux_inputs=("$tmp_video")
 [[ $has_audio -eq 1 ]] && mux_inputs+=("$tmp_audio")
-mkvmerge -o "$pending_output" --global-tags "$TAGS_XML" "${mux_inputs[@]}" >/dev/null 2>&1
+mkvmerge -o "$pending_output" --global-tags "$TAGS_XML" "${cover_attach_args[@]}" "${mux_inputs[@]}" >/dev/null 2>&1
 mkvmerge_status=$?
 rm -f "$TAGS_XML" "$tmp_video" "$tmp_audio"
 match_source_permissions "$pending_output"

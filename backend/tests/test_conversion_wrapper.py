@@ -110,6 +110,82 @@ def test_preferred_mode_converts_a_mov_text_subtitle(codec, expected):
     assert _run_subtitle_codec_flags(probe, "preferred", "2") == expected
 
 
+def test_attachments_travel_with_the_video_branch():
+    """Fonts and cover files must not be lost when the branches are muxed."""
+    script = WRAPPER.read_text()
+    start = script.index("nice -n 10 ffmpeg -v quiet -progress")
+    branch = script[start : script.index("2>&1 &", start)]
+    recorded = script[
+        script.index('FFMPEG_CMD_V="') : script.index('echo "CMD:$FFMPEG_CMD_V"')
+    ]
+
+    for command in (branch, recorded):
+        assert "-map 0:t?" in command
+        assert "-c:t copy" in command
+
+
+def _run_probe_helpers(probe: str, functions: tuple[str, ...], snippet: str) -> str:
+    script = WRAPPER.read_text()
+    sources = "\n".join(_function_body(script, name) for name in functions)
+    command = (
+        f"PROBE=$(cat <<'PROBE_EOF'\n{probe}\nPROBE_EOF\n)\n{sources}\n{snippet}\n"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command], capture_output=True, text=True, check=True
+    )
+    return result.stdout.strip()
+
+
+def test_cover_stream_before_the_main_video_keeps_the_video():
+    probe = "\n".join(
+        [
+            'streams.stream.0.codec_type="video"',
+            "streams.stream.0.index=0",
+            "streams.stream.0.disposition.attached_pic=1",
+            'streams.stream.0.codec_name="mjpeg"',
+            'streams.stream.1.codec_type="video"',
+            "streams.stream.1.index=1",
+            "streams.stream.1.disposition.attached_pic=0",
+            'streams.stream.1.codec_name="h264"',
+        ]
+    )
+    output = _run_probe_helpers(
+        probe,
+        (
+            "probe_get",
+            "probe_field",
+            "probe_ordinals",
+            "select_main_video_ord",
+            "select_cover_ords",
+        ),
+        'echo "$(select_main_video_ord)"; select_cover_ords',
+    )
+    lines = output.splitlines()
+
+    assert lines[0] == "1", "the cover must not become the main video"
+    assert lines[1:] == ["0"]
+
+
+def test_video_branch_maps_the_selected_video_stream():
+    script = WRAPPER.read_text()
+
+    assert script.count("-map 0:$video_map") == 2
+
+
+def test_cover_art_is_kept_as_an_attachment():
+    script = WRAPPER.read_text()
+
+    assert "stream_disposition=attached_pic" in script
+    assert "disposition.attached_pic" in script
+    assert "--attachment-mime-type" in script
+    assert '"${cover_attach_args[@]}"' in script
+    # The main video filter chain must not touch a copied cover stream.
+    assert 'vf="-filter:v:0 $vf_parts"' in script
+    # Extraction failures fall back to a copied video stream instead of a loss.
+    assert 'cover_map="${cover_map} -map 0:${probe_ord}"' in script
+    assert '"${cover_files[@]}"' in script
+
+
 def test_mixed_subtitle_codecs_are_no_longer_only_a_warning():
     assert "some subtitle tracks may fail to remux" not in WRAPPER.read_text()
 
