@@ -5,8 +5,11 @@ Remuxes files with incorrect metadata using ffmpeg -c copy (no re-encoding).
 """
 
 import json
+import math
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Optional, Dict, Any
 
@@ -35,7 +38,7 @@ def get_file_info(file_path: Path) -> Optional[Dict[str, Any]]:
         streams = data.get("streams", [])
 
         duration = float(format_info.get("duration", 0))
-        if duration == 0:
+        if not math.isfinite(duration) or duration <= 0:
             return None
 
         actual_file_size = file_path.stat().st_size
@@ -89,7 +92,15 @@ def get_file_info(file_path: Path) -> Optional[Dict[str, Any]]:
             "stream_details": stream_details,
         }
 
-    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, OSError):
+    except (
+        subprocess.CalledProcessError,
+        json.JSONDecodeError,
+        KeyError,
+        OSError,
+        TypeError,
+        ValueError,
+    ):
+        # Malformed duration/BPS metadata must not stop the scan.
         return None
 
 
@@ -104,13 +115,82 @@ def format_size(size: int) -> str:
         return f"{size} bytes"
 
 
+def read_duration(file_path: Path) -> Optional[float]:
+    """Container duration in seconds, or None when it cannot be read."""
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(file_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (subprocess.CalledProcessError, OSError):
+        return None
+    try:
+        duration = float(result.stdout.strip())
+    except ValueError:
+        return None
+    if not math.isfinite(duration) or duration <= 0:
+        return None
+    return duration
+
+
+def _remove_temp(path: Path) -> None:
+    """Cleanup must never mask the error that caused it."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"    Could not remove temporary file {path.name}: {exc}")
+
+
+def _preserve_file_metadata(source: Path, target: Path) -> None:
+    stat = source.stat()
+    try:
+        os.chmod(target, stat.st_mode & 0o7777)
+    except OSError as exc:
+        print(f"    Could not set file mode: {exc}")
+    try:
+        os.chown(target, stat.st_uid, stat.st_gid)
+    except OSError as exc:
+        print(f"    Could not set file owner: {exc}")
+
+
+# A stream copy keeps timestamps; only container rounding may differ.
+DURATION_TOLERANCE_SECONDS = 0.5
+
+
 def remux_file(file_path: Path, dry_run: bool = False) -> bool:
     """Remux file to fix metadata."""
-    temp_file = file_path.parent / f"{file_path.stem}_remux_temp{file_path.suffix}"
-
     if dry_run:
         print("    [DRY RUN] Would remux to fix metadata")
         return True
+
+    # Fail closed: without both durations the copy cannot be verified.
+    source_duration = read_duration(file_path)
+    if source_duration is None:
+        print("    Could not read the source duration; keeping the original")
+        return False
+
+    try:
+        descriptor, temp_name = tempfile.mkstemp(
+            dir=file_path.parent,
+            prefix=f".{file_path.stem}_remux.",
+            suffix=file_path.suffix,
+        )
+    except OSError as exc:
+        print(f"    Could not create a temporary file: {exc}")
+        return False
+    os.close(descriptor)
+    temp_file = Path(temp_name)
 
     try:
         print("    Remuxing to fix metadata...")
@@ -142,19 +222,35 @@ def remux_file(file_path: Path, dry_run: bool = False) -> bool:
         if result.returncode != 0:
             error_msg = result.stderr if result.stderr else result.stdout
             print(f"    Remux failed: {error_msg[:200]}")
-            if temp_file.exists():
-                temp_file.unlink()
             return False
 
+        # The exit code alone is not proof: verify the copy before replacing.
+        if not temp_file.exists() or temp_file.stat().st_size == 0:
+            print("    Remux produced no output; keeping the original")
+            return False
+        remuxed_duration = read_duration(temp_file)
+        if remuxed_duration is None:
+            print("    Remux output is not readable; keeping the original")
+            return False
+        if abs(source_duration - remuxed_duration) > DURATION_TOLERANCE_SECONDS:
+            print(
+                f"    Remux duration mismatch: {source_duration:.3f}s -> "
+                f"{remuxed_duration:.3f}s; keeping the original"
+            )
+            return False
+
+        _preserve_file_metadata(file_path, temp_file)
         temp_file.replace(file_path)
         print("    Fixed")
         return True
 
     except Exception as e:
         print(f"    Error: {e}")
-        if temp_file.exists():
-            temp_file.unlink()
         return False
+
+    finally:
+        # Only the file this invocation created is removed.
+        _remove_temp(temp_file)
 
 
 def scan_and_fix(
