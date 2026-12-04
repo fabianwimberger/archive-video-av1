@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      additional_contexts:
+        samples: ${SAMPLES_CONTEXT:-./sample}
       args:
         ENABLE_PGO: "true"
     image: archive-video-av1:local

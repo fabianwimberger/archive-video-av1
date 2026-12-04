@@ -126,11 +126,9 @@ class FileBrowser {
 
         try {
             const filePaths = convertibleFiles.map(f => f.path);
-            const settings = window.settingsPanel.getCurrentSettings();
-            const presetId = window.settingsPanel.selectedPresetId;
-            const isModified = !document.getElementById('preset-modified-badge').hidden;
+            const { presetId, settings } = window.settingsPanel.getConversionPayload();
 
-            await api.createBatchJobs(filePaths, presetId, isModified ? settings : null);
+            await api.createBatchJobs(filePaths, presetId, settings);
 
             await window.jobQueue.loadJobs();
             this.clearSelection();

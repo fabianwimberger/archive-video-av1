@@ -46,6 +46,9 @@ ENV/
 .DS_Store
 Thumbs.db
 
+# PGO training samples; supplied as the named build context "samples"
+sample/
+
 # Data directories (don't copy user data into build context)
 data/
 temp/

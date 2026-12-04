@@ -51,6 +51,204 @@ def test_all_track_modes_are_supported():
     assert "none)" in script
 
 
+def _run_subtitle_codec_flags(probe: str, mode: str, preferred_ord: str = "") -> str:
+    script = WRAPPER.read_text()
+    functions = "\n".join(
+        _function_body(script, name)
+        for name in (
+            "probe_get",
+            "probe_field",
+            "probe_ordinals",
+            "subtitle_codec_flags",
+        )
+    )
+    command = (
+        f"PROBE=$(cat <<'PROBE_EOF'\n{probe}\nPROBE_EOF\n)\n"
+        f"{functions}\n"
+        'subtitle_codec_flags "$1" "$2"'
+    )
+    result = subprocess.run(
+        ["bash", "-c", command, "-", mode, preferred_ord],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def _subtitle_probe(*codecs: str) -> str:
+    lines = ['streams.stream.0.codec_type="video"', "streams.stream.0.index=0"]
+    for index, codec in enumerate(codecs, start=1):
+        lines += [
+            f'streams.stream.{index}.codec_type="subtitle"',
+            f"streams.stream.{index}.index={index}",
+            f'streams.stream.{index}.codec_name="{codec}"',
+        ]
+    return "\n".join(lines)
+
+
+@pytest.mark.parametrize(
+    "codecs,expected",
+    [
+        (("mov_text", "subrip", "mov_text"), "-c:s copy -c:s:0 srt -c:s:2 srt"),
+        (("mov_text", "mov_text"), "-c:s copy -c:s:0 srt -c:s:1 srt"),
+        (("subrip", "ass"), "-c:s copy"),
+        ((), "-c:s copy"),
+    ],
+)
+def test_all_mode_converts_only_mov_text_subtitles(codecs, expected):
+    flags = _run_subtitle_codec_flags(_subtitle_probe(*codecs), "all")
+    assert flags == expected
+
+
+@pytest.mark.parametrize(
+    "codec,expected",
+    [("mov_text", "-c:s srt"), ("subrip", "-c:s copy")],
+)
+def test_preferred_mode_converts_a_mov_text_subtitle(codec, expected):
+    probe = _subtitle_probe("subrip", codec)
+    assert _run_subtitle_codec_flags(probe, "preferred", "2") == expected
+
+
+def test_attachments_travel_with_the_video_branch():
+    """Fonts and cover files must not be lost when the branches are muxed."""
+    script = WRAPPER.read_text()
+    start = script.index("nice -n 10 ffmpeg -v quiet -progress")
+    branch = script[start : script.index("2>&1 &", start)]
+    recorded = script[
+        script.index('FFMPEG_CMD_V="') : script.index('echo "CMD:$FFMPEG_CMD_V"')
+    ]
+
+    for command in (branch, recorded):
+        assert "-map 0:t?" in command
+        assert "-c:t copy" in command
+
+
+def _run_probe_helpers(probe: str, functions: tuple[str, ...], snippet: str) -> str:
+    script = WRAPPER.read_text()
+    sources = "\n".join(_function_body(script, name) for name in functions)
+    command = (
+        f"PROBE=$(cat <<'PROBE_EOF'\n{probe}\nPROBE_EOF\n)\n{sources}\n{snippet}\n"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command], capture_output=True, text=True, check=True
+    )
+    return result.stdout.strip()
+
+
+def test_cover_stream_before_the_main_video_keeps_the_video():
+    probe = "\n".join(
+        [
+            'streams.stream.0.codec_type="video"',
+            "streams.stream.0.index=0",
+            "streams.stream.0.disposition.attached_pic=1",
+            'streams.stream.0.codec_name="mjpeg"',
+            'streams.stream.1.codec_type="video"',
+            "streams.stream.1.index=1",
+            "streams.stream.1.disposition.attached_pic=0",
+            'streams.stream.1.codec_name="h264"',
+        ]
+    )
+    output = _run_probe_helpers(
+        probe,
+        (
+            "probe_get",
+            "probe_field",
+            "probe_ordinals",
+            "select_main_video_ord",
+            "select_cover_ords",
+        ),
+        'echo "$(select_main_video_ord)"; select_cover_ords',
+    )
+    lines = output.splitlines()
+
+    assert lines[0] == "1", "the cover must not become the main video"
+    assert lines[1:] == ["0"]
+
+
+def test_video_branch_maps_the_selected_video_stream():
+    script = WRAPPER.read_text()
+
+    assert script.count("-map 0:$video_map") == 2
+
+
+def test_cover_art_is_kept_as_an_attachment():
+    script = WRAPPER.read_text()
+
+    assert "stream_disposition=attached_pic" in script
+    assert "disposition.attached_pic" in script
+    assert "--attachment-mime-type" in script
+    assert '"${cover_attach_args[@]}"' in script
+    # The main video filter chain must not touch a copied cover stream.
+    assert 'vf="-filter:v:0 $vf_parts"' in script
+    # Extraction failures fall back to a copied video stream instead of a loss.
+    assert 'cover_map="${cover_map} -map 0:${probe_ord}"' in script
+    assert '"${cover_files[@]}"' in script
+
+
+def test_output_carries_the_job_identity():
+    """A competing node recognises its own output by this tag."""
+    script = WRAPPER.read_text()
+
+    assert 'CONVERSION_JOB_ID="${CONVERSION_JOB_ID:-}"' in script
+    assert "<Name>CONVERSION_JOB_ID</Name>" in script
+    assert '"$JOB_ID_XML"' in script
+
+
+def test_mixed_subtitle_codecs_are_no_longer_only_a_warning():
+    assert "some subtitle tracks may fail to remux" not in WRAPPER.read_text()
+
+
+@pytest.mark.parametrize(
+    "source,output,expected",
+    [
+        ("", "10", "unknown"),
+        ("N/A", "10", "unknown"),
+        ("0", "10", "unknown"),
+        ("", "", "mismatch"),
+        ("", "N/A", "mismatch"),
+        ("N/A", "0", "mismatch"),
+        ("10", "", "mismatch"),
+        ("10", "N/A", "mismatch"),
+        ("10", "9.5", "ok"),
+        ("10", "11.5", "ok"),
+        ("10", "12.5", "mismatch"),
+    ],
+)
+def test_duration_check_only_fails_on_a_real_mismatch(source, output, expected):
+    fn = _function_body(WRAPPER.read_text(), "duration_check")
+    result = subprocess.run(
+        ["bash", "-c", fn + '\nduration_check "$1" "$2"', "-", source, output],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == expected
+
+
+def test_unknown_source_duration_keeps_the_muxed_file():
+    script = WRAPPER.read_text()
+
+    assert 'if [[ "$duration_state" == "unknown" ]]; then' in script
+    assert "keeping the muxed file" in script
+    # The failure path must stay for a genuine mismatch.
+    assert 'elif [[ "$duration_state" != "ok" ]]; then' in script
+
+
+def test_video_only_sources_are_supported():
+    """Silent films must convert; only the audio branch is optional."""
+    script = WRAPPER.read_text()
+
+    assert "ERROR:No audio streams found" not in script
+    assert "No audio streams found; converting video only" in script
+    assert (
+        "if [[ $has_audio -eq 1 ]]; then\n    { measure_and_encode_audio; }" in script
+    )
+    # The muxer takes the audio branch only when it exists.
+    assert 'mux_inputs=("$tmp_video")' in script
+    assert '[[ $has_audio -eq 1 ]] && mux_inputs+=("$tmp_audio")' in script
+
+
 def test_pgo_training_uses_preferred_audio_stream():
     script = BUILD_SCRIPT.read_text()
 
@@ -72,6 +270,15 @@ def test_pgo_training_uses_preferred_audio_stream():
         'ffmpeg -hide_banner -ss "$train_ss" -i "$f" -map 0:$audio_idx -vn -sn -dn -t 15'
         in script
     )
+
+
+def test_pgo_training_checks_the_crop_detection_status():
+    """A failing instrumented ffmpeg must not look like a crop miss."""
+    script = BUILD_SCRIPT.read_text()
+
+    assert 'if ! crop_log=$(ffmpeg -hide_banner -ss "$train_ss"' in script
+    assert "Crop detection could not run" in script
+    assert 'crop=$(echo "$crop_log"' in script
 
 
 def test_only_video_branch_emits_progress():
@@ -306,6 +513,138 @@ def test_output_mode_falls_back_to_configured_mode(tmp_path):
     )
     assert result.returncode == 0
     assert target.stat().st_mode & 0o777 == 0o664
+
+
+@pytest.mark.parametrize(
+    "value,finite",
+    [
+        ("-23.5", True),
+        ("-70.0", True),
+        ("0", True),
+        ("12", True),
+        ("inf", False),
+        ("-inf", False),
+        ("nan", False),
+        ("", False),
+        ("-inf dB", False),
+    ],
+)
+def test_loudnorm_measurements_must_be_finite(value, finite):
+    script = WRAPPER.read_text()
+    fn = _function_body(script, "is_finite_number")
+    result = subprocess.run(
+        ["bash", "-c", fn + '\nis_finite_number "$1"', "-", value],
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is finite
+
+
+def _loudnorm_json(input_i: str) -> str:
+    return (
+        "{\n"
+        f'  "input_i" : "{input_i}",\n'
+        '  "input_tp" : "-2.50",\n'
+        '  "input_lra" : "7.00",\n'
+        '  "input_thresh" : "-33.50",\n'
+        '  "output_thresh" : "-33.50",\n'
+        '  "normalization_type" : "linear",\n'
+        '  "target_offset" : "0.10"\n'
+        "}\n"
+    )
+
+
+def _run_audio_branch(tmp_path, measurements: dict[str, str]):
+    """Run measure_and_encode_audio with a stubbed ffmpeg.
+
+    measurements maps the source stream index to its loudnorm JSON; a stream
+    without an entry produces no measurement output at all.
+    """
+    bin_dir = tmp_path / "bin"
+    json_dir = tmp_path / "json"
+    calls = tmp_path / "calls"
+    json_dir.mkdir()
+    for idx, payload in measurements.items():
+        (json_dir / f"{idx}.json").write_text(payload)
+    _stub(
+        bin_dir,
+        "ffmpeg",
+        'echo "$*" >> "$CALLS"\n'
+        'idx=""\n'
+        'prev=""\n'
+        'for a in "$@"; do\n'
+        '    [ "$prev" = "-map" ] && idx="${a#0:}"\n'
+        '    prev="$a"\n'
+        "done\n"
+        'if [[ "$*" == *print_format=json* ]]; then\n'
+        '    [ -f "$JSON_DIR/$idx.json" ] && cat "$JSON_DIR/$idx.json" >&2\n'
+        "    exit 0\n"
+        "fi\n"
+        'for a in "$@"; do out="$a"; done\n'
+        'printf audio > "$out"\n'
+        "exit 0",
+    )
+
+    function_sources = "\n".join(
+        _function_body(WRAPPER.read_text(), name)
+        for name in ("is_finite_number", "measure_and_encode_audio")
+    )
+    command = (
+        "exec 3>&1\n"
+        f'INPUT_FILE="{tmp_path}/source.mkv"\n'
+        'TARGET_I="-20"\nTARGET_TP="-2"\nTARGET_LRA="13"\n'
+        'AUDIO_BITRATE="64k"\n'
+        'audio_map="-map 0:a"\n'
+        "audio_indices=(1 2 3)\n"
+        f'tmp_audio="{tmp_path}/audio.tmp"\n'
+        f'AUDIO_CMD_FILE="{tmp_path}/audio.cmd"\n'
+        f'LOUDNORM_JSON="{tmp_path}/loudnorm.json"\n'
+        f"{function_sources}\n"
+        "measure_and_encode_audio\n"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "CALLS": str(calls),
+            "JSON_DIR": str(json_dir),
+        },
+    )
+    return result, calls.read_text().splitlines()
+
+
+def _stream_filter(command_line: str, stream: int) -> str:
+    tokens = command_line.split()
+    return tokens[tokens.index(f"-filter:a:{stream}") + 1]
+
+
+def test_non_finite_measurement_still_downmixes_and_keeps_indices(tmp_path):
+    measurements = {
+        "1": _loudnorm_json("-23.50"),
+        "2": _loudnorm_json("-inf"),
+        "3": _loudnorm_json("-31.00"),
+    }
+    result, call_lines = _run_audio_branch(tmp_path, measurements)
+    encode_line = next(line for line in call_lines if "-f matroska" in line)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Audio stream 2 loudnorm measurement is not finite" in result.stdout
+    assert "normalization on 2 of 3 track(s)" in result.stdout
+
+    # The silent track keeps its stereo downmix but never sees measured values.
+    assert _stream_filter(encode_line, 1) == "aformat=channel_layouts=stereo"
+    # Later tracks keep their own (shifted) output positions.
+    assert "measured_I=-23.50" in _stream_filter(encode_line, 0)
+    assert "measured_I=-31.00" in _stream_filter(encode_line, 2)
+
+
+def test_missing_measurement_still_fails_the_job(tmp_path):
+    result, _ = _run_audio_branch(tmp_path, {"1": _loudnorm_json("-23.50")})
+
+    assert result.returncode == 1
+    assert "Failed to parse loudnorm measurements for stream 2" in result.stdout
 
 
 def test_wrapper_applies_source_permissions_before_publishing():

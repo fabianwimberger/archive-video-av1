@@ -84,6 +84,9 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          # PGO is off here, so the samples context stays empty.
+          build-contexts: |
+            samples=./docker/samples
           tags: archive-video-av1:test-amd64
           build-args: |
             ENABLE_PGO=false
@@ -120,6 +123,8 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          build-contexts: |
+            samples=./docker/samples
           tags: archive-video-av1:test-arm64
           build-args: |
             ENABLE_PGO=false

@@ -1,0 +1,51 @@
+name: PGO Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  docker-pgo:
+    name: Docker Build (PGO + LTO)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Create PGO training sample
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          mkdir -p pgo-samples
+          ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=24 \
+            -f lavfi -i sine=frequency=440 -t 20 \
+            -c:v libx264 -c:a aac pgo-samples/default_pgo.mkv
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build image with PGO and LTO
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-contexts: |
+            samples=./pgo-samples
+          build-args: |
+            ENABLE_PGO=true
+            ENABLE_LTO=true
+          tags: archive-video-av1:pgo-test
+          cache-from: type=gha,scope=linux-pgo
+          cache-to: type=gha,mode=max,scope=linux-pgo
+          platforms: linux/amd64
+          load: true
+
+      - name: Check startup and conversion
+        run: |
+          ffmpeg -v error -f lavfi -i testsrc2=size=160x90:rate=24 \
+            -f lavfi -i sine=frequency=440 -t 3 \
+            -c:v libx264 -c:a aac /tmp/smoke.mkv
+          docker run --rm -v /tmp/smoke.mkv:/sample.mkv:ro archive-video-av1:pgo-test \
+            python3 scripts/smoke_test.py /sample.mkv
+
+      - name: Verify bundled licenses and source
+        run: docker run --rm archive-video-av1:pgo-test bash scripts/check_image_sources.sh

@@ -6,19 +6,22 @@ import asyncio
 import app.routes.files as files_routes
 from app.services.file_service import file_service
 from app.database import AsyncSessionLocal
-from app.models.job import Job
+from app.models.conversion_record import ConversionRecord
 
 
-def record_conversion(source, output):
+def record_conversion(source, output, *, sizes=True):
+    """The evidence a finished conversion leaves outside prunable history."""
+
     async def save():
         async with AsyncSessionLocal() as db:
             db.add(
-                Job(
+                ConversionRecord(
                     source_file=str(source),
                     output_file=str(output),
-                    status="completed",
-                    source_size_bytes=source.stat().st_size if source.exists() else 0,
-                    output_size_bytes=output.stat().st_size,
+                    source_size_bytes=(source.stat().st_size if source.exists() else 0)
+                    if sizes
+                    else None,
+                    output_size_bytes=output.stat().st_size if sizes else None,
                 )
             )
             await db.commit()
@@ -218,6 +221,61 @@ def test_delete_file_success_when_converted_exists(client, mounted):
     assert response.status_code == 200
     assert not source.exists()
     assert converted.exists()
+
+
+def test_source_deletion_survives_pruned_history(client, mounted):
+    """History may be gone; the recorded conversion is the only guard."""
+    source = mounted / "pruned.mkv"
+    source.write_bytes(b"source")
+    converted = mounted / "pruned_conv.mkv"
+    converted.write_bytes(b"converted")
+    record_conversion(source, converted)
+
+    response = client.delete("/api/files", params={"path": str(source)})
+
+    assert response.status_code == 200
+    assert not source.exists()
+
+
+def test_output_deletion_works_without_recorded_sizes(client, mounted):
+    source = mounted / "nosize.mkv"
+    source.write_bytes(b"source")
+    converted = mounted / "nosize_conv.mkv"
+    converted.write_bytes(b"converted")
+    record_conversion(source, converted, sizes=False)
+
+    response = client.delete("/api/files/converted", params={"path": str(converted)})
+
+    assert response.status_code == 200
+    assert not converted.exists()
+
+
+def test_source_deletion_stays_blocked_without_recorded_sizes(client, mounted):
+    source = mounted / "unsized.mkv"
+    source.write_bytes(b"source")
+    converted = mounted / "unsized_conv.mkv"
+    converted.write_bytes(b"converted")
+    record_conversion(source, converted, sizes=False)
+
+    response = client.delete("/api/files", params={"path": str(source)})
+
+    assert response.status_code == 400
+    assert source.exists()
+
+
+def test_deleting_the_output_removes_the_guard(client, mounted):
+    source = mounted / "removed.mkv"
+    source.write_bytes(b"source")
+    converted = mounted / "removed_conv.mkv"
+    converted.write_bytes(b"converted")
+    record_conversion(source, converted)
+
+    deleted = client.delete("/api/files/converted", params={"path": str(converted)})
+    response = client.delete("/api/files", params={"path": str(source)})
+
+    assert deleted.status_code == 200
+    assert response.status_code == 400
+    assert source.exists()
 
 
 def _forward_to_leader(monkeypatch, *, error=None):

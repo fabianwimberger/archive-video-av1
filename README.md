@@ -69,6 +69,11 @@ make build
 make up
 ```
 
+The PGO training videos in `sample/` reach the build as the named build context
+`samples`; `make` supplies it, so nothing else is needed. A direct Docker build
+has to pass it as well (`--build-context samples=./sample`, or
+`--build-context samples=./docker/samples` without PGO).
+
 ## How It Works
 
 1. **File browser** shows `.mkv` and `.mp4` files from the mounted volume

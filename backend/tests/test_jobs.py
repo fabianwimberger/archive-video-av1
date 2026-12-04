@@ -1,7 +1,10 @@
 """Tests for job API endpoints."""
 
 import asyncio
+from datetime import datetime
+
 import httpx
+import pytest
 from .conftest import VIDEO_ROOT
 from sqlalchemy import select
 from app.config import settings
@@ -234,6 +237,144 @@ class TestBatchJobs:
             "Converted outputs cannot be queued as sources" in response.json()["detail"]
         )
 
+    def test_create_batch_jobs_forwards_one_atomic_request(
+        self, seeded_client, monkeypatch
+    ):
+        """A follower must not leave half a batch behind on the leader."""
+        from app.services.distributed import distributed_service
+
+        calls = []
+
+        async def fake_request(method, path, *, params=None, json_body=None):
+            calls.append((method, path, json_body))
+            return {"job_ids": [11, 12]}
+
+        monkeypatch.setattr(distributed_service, "should_use_leader", lambda: True)
+        monkeypatch.setattr(distributed_service, "request_leader", fake_request)
+
+        files = [str(VIDEO_ROOT / "test.mkv"), str(VIDEO_ROOT / "a.mkv")]
+        response = seeded_client.post(
+            "/api/jobs/batch",
+            json={"files": files, "preset_id": 1, "notes": "batch"},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["job_ids"] == [11, 12]
+        assert len(calls) == 1
+        method, path, body = calls[0]
+        assert (method, path) == ("POST", "/api/jobs/batch")
+        assert body["files"] == sorted(files)
+        # Preset ids are node-local: the leader receives resolved settings.
+        assert "preset_id" not in body
+        assert body["settings"]["crf"] == 26
+        assert body["preset_name_snapshot"] == "Default"
+        assert body["notes"] == "batch"
+
+    def test_batch_keeps_the_forwarded_preset_name(self, seeded_client):
+        """The leader stores the follower's resolved settings and name."""
+        response = seeded_client.post(
+            "/api/jobs/batch",
+            json={
+                "files": [str(VIDEO_ROOT / "b.mkv")],
+                "settings": {
+                    "crf": 30,
+                    "encoder_preset": 4,
+                    "svt_params": "",
+                    "audio_bitrate": "96k",
+                    "skip_crop_detect": False,
+                    "max_resolution": 1080,
+                },
+                "preset_name_snapshot": "Follower Preset",
+            },
+        )
+
+        assert response.status_code == 200
+        job = seeded_client.get(f"/api/jobs/{response.json()['job_ids'][0]}").json()
+        assert job["preset_name_snapshot"] == "Follower Preset"
+        assert job["preset_id"] is None
+
+    def test_failed_batch_forward_creates_no_local_jobs(
+        self, seeded_client, monkeypatch
+    ):
+        from app.services.distributed import LeaderRequestError, distributed_service
+
+        async def failing_request(*_args, **_kwargs):
+            raise LeaderRequestError(500, "leader failed")
+
+        monkeypatch.setattr(distributed_service, "should_use_leader", lambda: True)
+        monkeypatch.setattr(distributed_service, "request_leader", failing_request)
+
+        response = seeded_client.post(
+            "/api/jobs/batch",
+            json={"files": [str(VIDEO_ROOT / "test.mkv")], "preset_id": 1},
+        )
+
+        assert response.status_code == 500
+        assert seeded_client.get("/api/jobs?cluster=false").json()["total"] == 0
+
+
+class TestHistoryDateFilters:
+    @staticmethod
+    def _seed(created_at, completed_at=None, status="completed"):
+        async def seed():
+            async with AsyncSessionLocal() as db:
+                job = Job(
+                    source_file=str(VIDEO_ROOT / "dated.mkv"),
+                    output_file=str(VIDEO_ROOT / "dated_conv.mkv"),
+                    settings="{}",
+                    status=status,
+                    created_at=created_at,
+                    completed_at=completed_at,
+                )
+                db.add(job)
+                await db.commit()
+                await db.refresh(job)
+                return job.id
+
+        return asyncio.run(seed())
+
+    def test_clear_older_than_keeps_newer_same_day_jobs(self, client):
+        newer = self._seed(datetime(2026, 1, 2, 9), datetime(2026, 1, 2, 12))
+        older = self._seed(datetime(2026, 1, 1, 9), datetime(2026, 1, 1, 12))
+
+        response = client.delete(
+            "/api/jobs/history?older_than=2026-01-02T00:00:00.000Z"
+        )
+
+        assert response.status_code == 200
+        remaining = {job["id"] for job in client.get("/api/jobs").json()["jobs"]}
+        assert newer in remaining
+        assert older not in remaining
+
+    def test_date_to_covers_the_selected_day(self, client):
+        early = self._seed(datetime(2026, 1, 2, 0, 30))
+        late = self._seed(datetime(2026, 1, 2, 23, 30))
+        after = self._seed(datetime(2026, 1, 3, 0, 30))
+
+        ids = {
+            job["id"]
+            for job in client.get("/api/jobs?date_to=2026-01-02").json()["jobs"]
+        }
+
+        assert {early, late} <= ids
+        assert after not in ids
+
+    def test_date_from_starts_at_midnight(self, client):
+        inside = self._seed(datetime(2026, 1, 2, 0, 0))
+        outside = self._seed(datetime(2026, 1, 1, 23, 59))
+
+        ids = {
+            job["id"]
+            for job in client.get("/api/jobs?date_from=2026-01-02").json()["jobs"]
+        }
+
+        assert inside in ids
+        assert outside not in ids
+
+    @pytest.mark.parametrize("param", ["date_from", "date_to"])
+    def test_invalid_date_filter_is_rejected(self, client, param):
+        assert client.get(f"/api/jobs?{param}=yesterday").status_code == 422
+
 
 class TestRetryJob:
     def test_retry_job(self, seeded_client):
@@ -267,6 +408,15 @@ class TestSaveJobAsPreset:
         response = seeded_client.post(f"/api/jobs/{job_id}/save-as-preset?name=FromJob")
         assert response.status_code == 200
         assert response.json()["name"] == "FromJob"
+
+    @pytest.mark.parametrize("name", ["", "<script>alert(1)</script>"])
+    def test_save_job_as_preset_validates_the_name(self, seeded_client, name):
+        payload = {"source_file": str(VIDEO_ROOT / "test.mkv"), "preset_id": 1}
+        job_id = seeded_client.post("/api/jobs", json=payload).json()["job_ids"][0]
+
+        response = seeded_client.post(f"/api/jobs/{job_id}/save-as-preset?name={name}")
+
+        assert response.status_code == 422
 
 
 class TestClearJobs:
