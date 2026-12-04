@@ -12,7 +12,10 @@ FROM ${UBUNTU_IMAGE} AS packages
 ARG APT_SNAPSHOT
 ENV DEBIAN_FRONTEND=noninteractive
 COPY docker/ubuntu-ca-certificates.crt /usr/local/share/ca-certificates-bootstrap.crt
+# The snapshot host answers 5xx under load, and apt's default 3 retries were
+# not enough; a longer backoff keeps one flaky response from failing the build.
 RUN set -eu; \
+    printf '%s\n' 'Acquire::Retries "10";' > /etc/apt/apt.conf.d/99-retries; \
     sed -i "s|http://archive.ubuntu.com/ubuntu/|https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/|; s|http://security.ubuntu.com/ubuntu/|https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/|" /etc/apt/sources.list.d/ubuntu.sources; \
     apt-get -o Acquire::https::CaInfo=/usr/local/share/ca-certificates-bootstrap.crt update -qq; \
     apt-get -o Acquire::https::CaInfo=/usr/local/share/ca-certificates-bootstrap.crt install -y -qq --no-install-recommends ca-certificates; \
