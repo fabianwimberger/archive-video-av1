@@ -10,8 +10,8 @@ check_notice() {
 }
 
 check_notice ffmpeg-*.tar.gz COPYING.GPLv2 FFmpeg-LICENSE
-check_notice SVT-AV1-v*.tar.gz LICENSE.md SVT-AV1-LICENSE
-check_notice SVT-AV1-v*.tar.gz PATENTS.md SVT-AV1-PATENTS
+check_notice SVT-AV1-*.tar.gz LICENSE.md SVT-AV1-LICENSE
+check_notice SVT-AV1-*.tar.gz PATENTS.md SVT-AV1-PATENTS
 check_notice opus-*.tar.gz COPYING Opus-LICENSE
 
 test -s Dockerfile

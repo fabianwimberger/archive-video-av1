@@ -15,9 +15,14 @@ from app.database import AsyncSessionLocal
 from app.models.job import Job
 from app.config import settings
 from app.services.conversion_service import conversion_service
+from app.services.conversion_records import record_conversion
 from app.services.lifecycle import prune_history
+from app.utils.file_safety import OutputInUse
 
 logger = logging.getLogger(__name__)
+
+# How long a job waits before retrying an output that another node is writing.
+OUTPUT_LOCK_RETRY_SECONDS = 30.0
 
 
 class JobQueue:
@@ -33,6 +38,7 @@ class JobQueue:
         self._queue_changed_event = asyncio.Event()
         self._paused_event: Optional[asyncio.Event] = None
         self._dispatch_lock = asyncio.Lock()
+        self._retry_after: dict[int, float] = {}
 
     def set_websocket_manager(self, ws_manager) -> None:
         self.websocket_manager = ws_manager
@@ -165,22 +171,36 @@ class JobQueue:
 
         return not distributed_service.is_leader
 
+    def deferred_job_ids(self) -> list[int]:
+        """Jobs waiting out an output lock; the queue retries them itself."""
+        return self._blocked_job_ids()
+
+    def _blocked_job_ids(self) -> list[int]:
+        """Jobs that lost the output lock and must wait for the holder."""
+        now = time.monotonic()
+        for job_id, ready_at in list(self._retry_after.items()):
+            if ready_at <= now:
+                del self._retry_after[job_id]
+        return list(self._retry_after)
+
     async def _claim_next_job(self, db) -> Optional[Job]:
         worker_filter = Job.assigned_worker_id == settings.DISTRIBUTED_NODE_ID
         if self._can_claim_unassigned_jobs():
             worker_filter = or_(Job.assigned_worker_id.is_(None), worker_filter)
 
+        blocked = self._blocked_job_ids()
+        query = select(Job.id).where(
+            Job.status == "pending",
+            worker_filter,
+        )
+        if blocked:
+            query = query.where(Job.id.notin_(blocked))
+
         result = await db.execute(
-            select(Job.id)
-            .where(
-                Job.status == "pending",
-                worker_filter,
-            )
-            .order_by(
+            query.order_by(
                 Job.queue_position.asc().nullslast(),
                 Job.created_at.asc(),
-            )
-            .limit(1)
+            ).limit(1)
         )
         job_id = result.scalar_one_or_none()
         if job_id is None:
@@ -315,6 +335,24 @@ class JobQueue:
             except asyncio.TimeoutError:
                 pass
 
+    async def _defer_output_lock(self, db, job_id: int, reason: str) -> None:
+        """Another node is writing the same output; retry once the lock frees."""
+        result = await db.execute(select(Job).where(Job.id == job_id))
+        job = result.scalar_one_or_none()
+        if job is None:
+            return
+        job.status = "pending"  # type: ignore[assignment]
+        job.started_at = None  # type: ignore[assignment]
+        job.log = f"STATUS:{reason}; retrying in {int(OUTPUT_LOCK_RETRY_SECONDS)}s"  # type: ignore[assignment]
+        # A pending job that stays assigned to this node would be invisible to a
+        # new leader, so a queue holder hands it back to the shared queue.
+        if self._can_claim_unassigned_jobs():
+            job.assigned_worker_id = None  # type: ignore[assignment]
+            job.assigned_worker_name = None  # type: ignore[assignment]
+        await db.commit()
+        self._retry_after[job_id] = time.monotonic() + OUTPUT_LOCK_RETRY_SECONDS
+        logger.info("Job %s waits for the output lock: %s", job_id, reason)
+
     async def _process_job(self, job_id: int):
         async with AsyncSessionLocal() as db:
             try:
@@ -377,16 +415,36 @@ class JobQueue:
                 async def on_process(process):
                     self.current_process = process
 
-                success, log = await conversion_service.convert_file(
-                    job_id=job_id,
-                    source_file=job.source_file,  # type: ignore
-                    output_file=job.output_file,  # type: ignore
-                    conversion_settings=settings,
-                    progress_callback=on_progress,
-                    process_callback=on_process,
-                )
+                identity = str(job.cluster_job_id or job.id)
+                try:
+                    success, log = await conversion_service.convert_file(
+                        job_id=job_id,
+                        source_file=job.source_file,  # type: ignore
+                        output_file=job.output_file,  # type: ignore
+                        conversion_settings=settings,
+                        progress_callback=on_progress,
+                        process_callback=on_process,
+                        job_identity=identity,
+                    )
+                except OutputInUse as exc:
+                    await self._defer_output_lock(db, job_id, str(exc))
+                    return
 
                 self.current_process = None
+
+                if (
+                    not success
+                    and "ERROR:Conversion output already exists" in log
+                    and job_id not in self.cancelled_job_ids
+                    and await conversion_service.existing_output_is_complete(
+                        job.output_file,  # type: ignore[arg-type]
+                        job.source_file,  # type: ignore[arg-type]
+                        identity,
+                    )
+                ):
+                    # The other node that held the lock finished this output.
+                    success = True
+                    log = "STATUS:Output already existed and was verified; another node produced it"
 
                 if job_id in self.cancelled_job_ids:
                     job.status = "cancelled"  # type: ignore[assignment]
@@ -420,6 +478,14 @@ class JobQueue:
                         logger.warning(
                             f"Could not calculate file sizes for job {job_id}: {e}"
                         )
+                    await record_conversion(
+                        db,
+                        source_file=job.source_file,  # type: ignore[arg-type]
+                        output_file=job.output_file,  # type: ignore[arg-type]
+                        source_size_bytes=job.source_size_bytes,  # type: ignore[arg-type]
+                        output_size_bytes=job.output_size_bytes,  # type: ignore[arg-type]
+                        completed_at=job.completed_at,  # type: ignore[arg-type]
+                    )
 
                 await db.commit()
 

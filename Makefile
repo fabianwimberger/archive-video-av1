@@ -4,6 +4,15 @@
 ENABLE_PGO ?= true
 ENABLE_LTO ?= true
 ARCH_FLAGS ?= -march=native
+# PGO training reads ./sample; other builds pass an empty context instead.
+SAMPLES_CONTEXT ?= $(if $(filter true,$(ENABLE_PGO)),./sample,./docker/samples)
+export SAMPLES_CONTEXT
+# The local build never depends on the user-owned override: the repo's build
+# file supplies the samples context, and the override is merged only if present.
+COMPOSE_BUILD_FILES := -f docker-compose.yml -f docker-compose.build.yml
+ifneq ($(wildcard docker-compose.override.yml),)
+COMPOSE_BUILD_FILES := -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.build.yml
+endif
 CLUSTER_COMPOSE_FILES := -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.build.yml -f docker-compose.cluster.yml
 SERVICE ?= convert-service
 PYTHON ?= .venv/bin/python
@@ -12,7 +21,7 @@ all: build
 
 build:
 	@echo "Building Docker images (ENABLE_PGO=$(ENABLE_PGO), ENABLE_LTO=$(ENABLE_LTO), ARCH_FLAGS=$(ARCH_FLAGS))..."
-	@docker compose build --build-arg ENABLE_PGO=$(ENABLE_PGO) --build-arg ENABLE_LTO=$(ENABLE_LTO) --build-arg ARCH_FLAGS=$(ARCH_FLAGS)
+	@docker compose $(COMPOSE_BUILD_FILES) build --build-arg ENABLE_PGO=$(ENABLE_PGO) --build-arg ENABLE_LTO=$(ENABLE_LTO) --build-arg ARCH_FLAGS=$(ARCH_FLAGS)
 
 up:
 	@echo "Starting services..."

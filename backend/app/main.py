@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -56,11 +55,13 @@ async def lifespan(app: FastAPI):
         sync_builtin_presets,
         recover_interrupted_jobs,
         prune_history,
+        prune_missing_conversion_records,
     )
 
     await sync_builtin_presets()
     await recover_interrupted_jobs()
     await prune_history()
+    await prune_missing_conversion_records()
 
     from app.services.websocket_manager import websocket_manager
     from app.services.job_queue import job_queue
@@ -74,21 +75,7 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down conversion service...")
     await job_queue.stop_worker()
 
-    import shutil
-
-    temp_path = Path(settings.TEMP_DIR)
-    if temp_path.exists():
-        try:
-            for item in temp_path.iterdir():
-                if item.is_file():
-                    item.unlink()
-                    logger.info(f"Cleaned temp file on shutdown: {item.name}")
-                elif item.is_dir():
-                    shutil.rmtree(item)
-                    logger.info(f"Cleaned temp directory on shutdown: {item.name}")
-            logger.info("Temp directory cleaned on shutdown")
-        except Exception as e:
-            logger.error(f"Error cleaning temp directory on shutdown: {e}")
+    settings.clean_temp_dir()
 
 
 app = FastAPI(

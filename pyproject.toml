@@ -8,8 +8,8 @@ version = "1.13.0"
 description = "Web-based AV1 video conversion service"
 requires-python = ">=3.13"
 dependencies = [
-    "fastapi==0.165.0",
-    "uvicorn[standard]==0.54.0",
+    "fastapi==0.165.1",
+    "uvicorn[standard]==0.55.0",
     "sqlalchemy[asyncio]==2.1.9",
     "aiosqlite==0.22.1",
     "python-multipart==0.0.34",

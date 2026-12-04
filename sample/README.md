@@ -42,17 +42,15 @@ Profile mismatches fail the build. Missing profiles still produce compiler warni
 If you don't want PGO optimization, build with:
 
 ```bash
-docker compose build --build-arg ENABLE_PGO=false
+make build ENABLE_PGO=false
 ```
 
-Or set in `docker-compose.yml`:
+`make` then points the `samples` build context at the empty `docker/samples`
+directory, so these videos are not sent to the builder. A direct Compose build
+has to do the same, because `--build-arg` does not change Compose variables:
 
-```yaml
-services:
-  convert-service:
-    build:
-      args:
-        ENABLE_PGO: "false"
+```bash
+SAMPLES_CONTEXT=./docker/samples docker compose build --build-arg ENABLE_PGO=false
 ```
 
 ## Note

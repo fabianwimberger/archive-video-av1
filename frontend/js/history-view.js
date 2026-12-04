@@ -218,7 +218,9 @@ class HistoryView {
             const name = j.preset_name_snapshot || 'Custom';
             presetCounts[name] = (presetCounts[name] || 0) + 1;
         });
-        const presetParts = Object.entries(presetCounts).map(([name, count]) => `${name}: ${count}`);
+        const presetParts = Object.entries(presetCounts).map(
+            ([name, count]) => `${utils.escapeHtml(name)}: ${count}`
+        );
 
         const el = document.getElementById('history-stats');
         el.innerHTML = `

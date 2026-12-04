@@ -403,13 +403,18 @@ async def test_conversion_refuses_locked_output(videos):
     service = ConversionService()
     service.wrapper_script = "/bin/false-never-run"
     with output_lock(videos / "source_conv.mkv"):
-        success, log = await service.convert_file(
-            1,
-            str(source),
-            str(videos / "source_conv.mkv"),
-            {"crf": 26, "encoder_preset": 4, "svt_params": "", "audio_bitrate": "96k"},
-            AsyncMock(),
-        )
+        with pytest.raises(OutputInUse):
+            await service.convert_file(
+                1,
+                str(source),
+                str(videos / "source_conv.mkv"),
+                {
+                    "crf": 26,
+                    "encoder_preset": 4,
+                    "svt_params": "",
+                    "audio_bitrate": "96k",
+                },
+                AsyncMock(),
+            )
         assert (videos / ".source_conv.mkv.lock").exists()
-    assert success is False and "in use" in log
     assert not (videos / ".source_conv.mkv.lock").exists()

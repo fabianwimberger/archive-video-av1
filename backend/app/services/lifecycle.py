@@ -2,9 +2,11 @@
 
 import logging
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
 from sqlalchemy import and_, delete, func, or_, select, update
 from app.database import AsyncSessionLocal
 from app.models.preset import Preset
+from app.models.conversion_record import ConversionRecord
 from app.models.job import Job
 from app.config import settings
 from app.services.settings_service import settings_service
@@ -179,4 +181,20 @@ async def prune_history():
         if deleted_total > 0:
             logger.info(f"Pruned {deleted_total} finished job(s) from history")
 
+        await db.commit()
+
+
+async def prune_missing_conversion_records() -> None:
+    """Drop evidence whose output disappeared outside the API or after a crash."""
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(select(ConversionRecord))
+        stale = [
+            record
+            for record in result.scalars().all()
+            if not Path(record.output_file).exists()
+        ]
+        for record in stale:
+            await db.delete(record)
+        if stale:
+            logger.info("Removed %s conversion record(s) without an output", len(stale))
         await db.commit()

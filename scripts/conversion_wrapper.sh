@@ -19,6 +19,10 @@ PREFERRED_SUBTITLE_LANGUAGES="${PREFERRED_SUBTITLE_LANGUAGES:-ger,deu,de,eng,en}
 OUTPUT_FILE_MODE="${OUTPUT_FILE_MODE:-0644}"
 PUID="${PUID:-}"
 PGID="${PGID:-}"
+CONVERSION_JOB_ID="${CONVERSION_JOB_ID:-}"
+
+# Cover images extracted for the final mux; cleaned up with the work directory.
+cover_files=()
 
 # --- TRAP SIGNALS ---
 
@@ -35,7 +39,7 @@ cleanup() {
     echo "STATUS:Stopping conversion..."
     kill_all
 
-    for f in "$tmp_video" "$tmp_audio" "$audio_log" "$AUDIO_CMD_FILE" "$LOUDNORM_JSON" "$TAGS_XML"; do
+    for f in "$tmp_video" "$tmp_audio" "$audio_log" "$AUDIO_CMD_FILE" "$LOUDNORM_JSON" "$TAGS_XML" "${cover_files[@]}"; do
         [[ -n "$f" && -f "$f" ]] && rm -f "$f"
     done
 
@@ -44,7 +48,7 @@ cleanup() {
 trap cleanup SIGTERM SIGINT
 
 cleanup_files() {
-    for f in "$tmp_video" "$tmp_audio" "$audio_log" "$AUDIO_CMD_FILE" "$LOUDNORM_JSON" "$TAGS_XML" "$pending_output"; do
+    for f in "$tmp_video" "$tmp_audio" "$audio_log" "$AUDIO_CMD_FILE" "$LOUDNORM_JSON" "$TAGS_XML" "$pending_output" "${cover_files[@]}"; do
         [[ -n "$f" ]] && rm -f -- "$f"
     done
     [[ -n "$work_dir" ]] && rmdir -- "$work_dir" 2>/dev/null
@@ -177,6 +181,47 @@ stream_duration() {
     fi
 }
 
+# loudnorm reports -inf/nan for silent or malformed tracks; the encode pass
+# rejects those values, so they must never reach the filter chain.
+is_finite_number() {
+    [[ "$1" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]
+}
+
+# mov_text cannot be muxed into Matroska; returns the subtitle codec options
+# with exactly those streams converted to srt and every other track copied.
+subtitle_codec_flags() {
+    local mode="$1" preferred_ord="$2" index=0 ord flags="-c:s copy"
+
+    if [[ "$mode" == "all" ]]; then
+        for ord in $(probe_ordinals subtitle); do
+            if [[ "$(probe_field "$ord" codec_name)" == "mov_text" ]]; then
+                flags="$flags -c:s:${index} srt"
+            fi
+            index=$((index + 1))
+        done
+    elif [[ -n "$preferred_ord" ]]; then
+        if [[ "$(probe_field "$preferred_ord" codec_name)" == "mov_text" ]]; then
+            flags="-c:s srt"
+        fi
+    fi
+    echo "$flags"
+}
+
+# Compares the muxed output with the streams that went into it. An unknown
+# source duration is not a failure: the mux has already produced the file.
+duration_check() {
+    local source="$1" output="$2"
+    awk -v source="$source" -v output="$output" 'BEGIN {
+        numeric = "^[0-9]+(\\.[0-9]+)?$"
+        # The muxed file itself must always be probeable, whatever the source.
+        if (output !~ numeric || output <= 0) { print "mismatch"; exit }
+        if (source !~ numeric || source <= 0) { print "unknown"; exit }
+        delta = source - output
+        if (delta < 0) delta = -delta
+        print (delta <= 2) ? "ok" : "mismatch"
+    }'
+}
+
 # Longest duration among the streams that end up in the output. The container
 # duration is not usable here: it can be set by a longer track (e.g. a second
 # audio stream with trailing silence) that the mapping dropped.
@@ -231,7 +276,7 @@ LOUDNORM_JSON="${work_dir}/loudnorm.json"
 
 # One ffprobe call for everything below, instead of once per field.
 PROBE=$(ffprobe -v error \
-    -show_entries "format=duration,start_time:stream=index,codec_type,codec_name,duration,width,height,nb_frames,r_frame_rate,start_time,color_transfer,color_primaries,color_space:stream_tags=language,DURATION" \
+    -show_entries "format=duration,start_time:stream=index,codec_type,codec_name,duration,width,height,nb_frames,r_frame_rate,start_time,color_transfer,color_primaries,color_space:stream_disposition=attached_pic:stream_tags=language,DURATION" \
     -of flat "$INPUT_FILE" 2>/dev/null)
 
 if [[ -z "$PROBE" ]]; then
@@ -239,10 +284,76 @@ if [[ -z "$PROBE" ]]; then
     exit 1
 fi
 
-video_ord=$(probe_ordinals video | head -1)
+# The main video is the first stream that is not cover art; a cover image is an
+# attached_pic video stream and is attached separately below.
+select_main_video_ord() {
+    local ord
+    for ord in $(probe_ordinals video); do
+        if [[ "$(probe_field "$ord" disposition.attached_pic)" != "1" ]]; then
+            echo "$ord"
+            return
+        fi
+    done
+}
+
+select_cover_ords() {
+    local ord main
+    main=$(select_main_video_ord)
+    for ord in $(probe_ordinals video); do
+        [[ "$ord" == "$main" ]] && continue
+        [[ "$(probe_field "$ord" disposition.attached_pic)" == "1" ]] && echo "$ord"
+    done
+}
+
+video_ord=$(select_main_video_ord)
 if [[ -z "$video_ord" ]]; then
     echo "ERROR:No video stream found"
     exit 1
+fi
+# Mapped by stream index: the probe ordinal is that index for well-formed files.
+video_map=$(probe_field "$video_ord" index)
+
+# Cover art is a separate attached_pic stream. Matroska keeps it as an
+# attachment, so it is extracted and attached at finalization instead of being
+# encoded with the main video.
+cover_map=""
+cover_codecs=""
+cover_count=0
+cover_streams=0
+cover_attach_args=()
+for probe_ord in $(select_cover_ords); do
+    cover_count=$((cover_count + 1))
+    case "$(probe_field "$probe_ord" codec_name)" in
+        mjpeg) cover_ext=jpg; cover_mime=image/jpeg ;;
+        png) cover_ext=png; cover_mime=image/png ;;
+        gif) cover_ext=gif; cover_mime=image/gif ;;
+        webp) cover_ext=webp; cover_mime=image/webp ;;
+        bmp) cover_ext=bmp; cover_mime=image/bmp ;;
+        tiff) cover_ext=tiff; cover_mime=image/tiff ;;
+        *) cover_ext=""; cover_mime="" ;;
+    esac
+    cover_file=""
+    if [[ -n "$cover_ext" ]]; then
+        cover_file="${work_dir}/cover_${cover_count}.${cover_ext}"
+        # Registered before the write so an interrupted extraction leaves no file.
+        cover_files+=("$cover_file")
+        if ! ffmpeg -v error -i "$INPUT_FILE" -map 0:$probe_ord -frames:v 1 -c copy -y "$cover_file" 2>/dev/null \
+            || [[ ! -s "$cover_file" ]]; then
+            rm -f -- "$cover_file"
+            cover_file=""
+        fi
+    fi
+    if [[ -n "$cover_file" ]]; then
+        cover_attach_args+=("--attachment-name" "cover_${cover_count}.${cover_ext}" "--attachment-mime-type" "$cover_mime" "--attach-file" "$cover_file")
+    else
+        # Without a usable image file the stream is copied instead of lost.
+        cover_streams=$((cover_streams + 1))
+        cover_map="${cover_map} -map 0:${probe_ord}"
+        cover_codecs="${cover_codecs} -c:v:${cover_streams} copy"
+    fi
+done
+if [[ $cover_count -gt 0 ]]; then
+    echo "STATUS:Copying ${cover_count} attached cover image(s)"
 fi
 
 TOTAL_FRAMES=$(get_total_frames "$video_ord")
@@ -427,7 +538,8 @@ if [[ $is_av1 -eq 0 ]]; then
 fi
 
 # Build video filter string (skip entirely when copying the video stream,
-# since -vf is incompatible with -c:v copy)
+# since a filter is incompatible with -c:v copy). It targets stream 0 only so a
+# copied cover image is never fed through the filter graph.
 vf_parts=""
 [[ -n "$crop" ]] && vf_parts="$crop"
 [[ -n "$scale_filter" ]] && { [[ -n "$vf_parts" ]] && vf_parts="${vf_parts},${scale_filter}" || vf_parts="$scale_filter"; }
@@ -435,34 +547,43 @@ if [[ $is_av1 -eq 0 ]]; then
     [[ -n "$vf_parts" ]] && vf_parts="${vf_parts},format=yuv420p10le" || vf_parts="format=yuv420p10le"
 fi
 vf=""
-[[ -n "$vf_parts" ]] && vf="-vf $vf_parts"
+[[ -n "$vf_parts" ]] && vf="-filter:v:0 $vf_parts"
 
 audio_streams=$(probe_stream_list audio)
 preferred_audio=$(find_preferred_stream "$audio_streams" "$PREFERRED_AUDIO_LANGUAGES")
 first_audio=$(first_stream "$audio_streams")
 audio_idx="${preferred_audio:-$first_audio}"
 
-if [[ -z "$audio_idx" ]]; then
-    echo "ERROR:No audio streams found"
-    exit 1
-fi
-
+# Silent films are valid sources: the audio branch is optional, the mode is not.
+has_audio=0
+audio_map=""
+audio_indices=()
 case "$AUDIO_TRACK_MODE" in
     preferred)
-        audio_map="-map 0:$audio_idx"
-        audio_indices=("$audio_idx")
-        echo "STATUS:Audio track mode: preferred (stream $audio_idx)"
+        if [[ -n "$audio_idx" ]]; then
+            has_audio=1
+            audio_map="-map 0:$audio_idx"
+            audio_indices=("$audio_idx")
+            echo "STATUS:Audio track mode: preferred (stream $audio_idx)"
+        fi
         ;;
     all)
-        audio_map="-map 0:a"
-        mapfile -t audio_indices <<< "$(awk -F',' 'NF && $1 != "" { print $1 }' <<< "$audio_streams")"
-        echo "STATUS:Audio track mode: all (${#audio_indices[@]} track(s))"
+        if [[ -n "$audio_idx" ]]; then
+            has_audio=1
+            audio_map="-map 0:a"
+            mapfile -t audio_indices <<< "$(awk -F',' 'NF && $1 != "" { print $1 }' <<< "$audio_streams")"
+            echo "STATUS:Audio track mode: all (${#audio_indices[@]} track(s))"
+        fi
         ;;
     *)
         echo "ERROR:Invalid AUDIO_TRACK_MODE '$AUDIO_TRACK_MODE' (expected preferred or all)"
         exit 1
         ;;
 esac
+
+if [[ $has_audio -eq 0 ]]; then
+    echo "STATUS:No audio streams found; converting video only"
+fi
 
 subtitle_info=$(probe_stream_list subtitle)
 sub_map=""
@@ -490,32 +611,10 @@ case "$SUBTITLE_TRACK_MODE" in
         ;;
 esac
 
-# mov_text can't be copied into MKV; convert to srt. Checks the stream(s)
-# actually selected above, not s:0, since language preference may differ.
-if [[ "$SUBTITLE_TRACK_MODE" == "all" ]]; then
-    if [[ -n "$sub_map" ]]; then
-        has_mov_text=0
-        has_other=0
-        for sub_ord in $(probe_ordinals subtitle); do
-            if [[ "$(probe_field "$sub_ord" codec_name)" == "mov_text" ]]; then
-                has_mov_text=1
-            else
-                has_other=1
-            fi
-        done
-        if [[ $has_mov_text -eq 1 && $has_other -eq 1 ]]; then
-            echo "STATUS:Mixed subtitle codecs (mov_text and other) in 'all' mode; some subtitle tracks may fail to remux"
-        elif [[ $has_mov_text -eq 1 ]]; then
-            sub_codec="-c:s srt"
-            echo "STATUS:Subtitle codec mov_text incompatible with MKV, converting to srt"
-        fi
-    fi
-elif [[ -n "$sub_ord" ]]; then
-    sub_codec_name=$(probe_field "$sub_ord" codec_name)
-    if [[ "$sub_codec_name" == "mov_text" ]]; then
-        sub_codec="-c:s srt"
-        echo "STATUS:Subtitle codec mov_text incompatible with MKV, converting to srt"
-    fi
+# Subtitle streams are copied, except mov_text which cannot be muxed into MKV.
+sub_codec=$(subtitle_codec_flags "$SUBTITLE_TRACK_MODE" "$sub_ord")
+if [[ "$sub_codec" != "-c:s copy" ]]; then
+    echo "STATUS:Subtitle codec mov_text incompatible with MKV, converting to srt"
 fi
 
 # Ordinals of the streams the output will carry, for mapped_source_duration.
@@ -596,7 +695,7 @@ TARGET_LRA="13"
 exec 3>&1
 
 measure_and_encode_audio() {
-    local af_filter="" filter_idx=0 idx
+    local af_filter="" filter_idx=0 idx normalized_count=0
 
     for idx in "${audio_indices[@]}"; do
         nice -n 10 ffmpeg -hide_banner -i "$INPUT_FILE" -map 0:$idx \
@@ -616,13 +715,25 @@ measure_and_encode_audio() {
             return 1
         fi
 
+        if ! is_finite_number "$MEASURED_I" || ! is_finite_number "$MEASURED_TP" \
+            || ! is_finite_number "$MEASURED_LRA" || ! is_finite_number "$MEASURED_THRESH" \
+            || ! is_finite_number "$TARGET_OFFSET"; then
+            echo "STATUS:Audio stream $idx loudnorm measurement is not finite (I:${MEASURED_I} TP:${MEASURED_TP} LRA:${MEASURED_LRA}); encoding it without normalization" >&3
+            # Keep the stereo downmix; only the normalization pass is skipped.
+            af_filter="${af_filter} -filter:a:${filter_idx} aformat=channel_layouts=stereo"
+            # The stream keeps its output position, so later tracks' filter indices stay aligned.
+            filter_idx=$((filter_idx + 1))
+            continue
+        fi
+
         echo "STATUS:Audio stream $idx measurements - I:${MEASURED_I} LUFS, TP:${MEASURED_TP} dBTP, LRA:${MEASURED_LRA} LU" >&3
 
         af_filter="${af_filter} -filter:a:${filter_idx} aformat=channel_layouts=stereo,loudnorm=I=${TARGET_I}:TP=${TARGET_TP}:LRA=${TARGET_LRA}:linear=true:measured_I=${MEASURED_I}:measured_TP=${MEASURED_TP}:measured_LRA=${MEASURED_LRA}:measured_thresh=${MEASURED_THRESH}:offset=${TARGET_OFFSET}"
+        normalized_count=$((normalized_count + 1))
         filter_idx=$((filter_idx + 1))
     done
 
-    echo "STATUS:Audio: two-pass normalization on ${#audio_indices[@]} track(s) (target: ${TARGET_I} LUFS, ${TARGET_TP} dBTP, ${TARGET_LRA} LU)" >&3
+    echo "STATUS:Audio: two-pass normalization on ${normalized_count} of ${#audio_indices[@]} track(s) (target: ${TARGET_I} LUFS, ${TARGET_TP} dBTP, ${TARGET_LRA} LU)" >&3
 
     local ffmpeg_cmd_a="ffmpeg -i \"$INPUT_FILE\" $audio_map -map_chapters -1 -vn -sn -dn $af_filter -c:a libopus -b:a $AUDIO_BITRATE -f matroska -y \"$tmp_audio\""
     echo "$ffmpeg_cmd_a" > "$AUDIO_CMD_FILE"
@@ -656,39 +767,48 @@ echo "STAGE:encoding"
 echo "STATUS:Encoding video and audio concurrently..."
 
 # Build the video-branch ffmpeg command (stored in MKV metadata for reproducibility)
-FFMPEG_CMD_V="ffmpeg -i \"$INPUT_FILE\" -map 0:v:0 $sub_map -an -dn $vf $video_params $color_flags $sub_codec -f matroska -y \"$tmp_video\""
+# Fonts and cover files travel with the subtitles as wrapped attachments.
+FFMPEG_CMD_V="ffmpeg -i \"$INPUT_FILE\" -map 0:$video_map -map 0:t?${cover_map} $sub_map -an -dn $vf $video_params $color_flags $sub_codec $cover_codecs -c:t copy -f matroska -y \"$tmp_video\""
 echo "CMD:$FFMPEG_CMD_V"
 
-# Branch V: video (+ subtitles). The only process permitted to write to the
-# wrapper's own stdout - its -progress output drives the UI's progress bar.
+# Branch V: video (+ subtitles + attachments). The only process permitted to
+# write to the wrapper's own stdout - its -progress output drives the progress bar.
 nice -n 10 ffmpeg -v quiet -progress - -nostats \
     -i "$INPUT_FILE" \
-    -map 0:v:0 $sub_map -an -dn \
+    -map 0:$video_map -map 0:t? $cover_map $sub_map -an -dn \
     $vf \
     $video_params \
     $color_flags \
     $sub_codec \
+    $cover_codecs \
+    -c:t copy \
     -f matroska -y "$tmp_video" 2>&1 &
 pid_v=$!
 
 # Branch A: audio measurement + encode, fully redirected to a log file so it
 # can't leak a stray line into branch V's progress output.
-{ measure_and_encode_audio; } > "$audio_log" 2>&1 &
-pid_a=$!
+if [[ $has_audio -eq 1 ]]; then
+    { measure_and_encode_audio; } > "$audio_log" 2>&1 &
+    pid_a=$!
 
-# Fail fast: stop the other branch as soon as either one fails, rather than
-# waiting out its full encode first. wait -n needs bash >= 5.1.
-wait -n $pid_v $pid_a
-first_rc=$?
-if [[ $first_rc -ne 0 ]]; then
-    trap '' SIGTERM SIGINT
-    kill_all
+    # Fail fast: stop the other branch as soon as either one fails, rather than
+    # waiting out its full encode first. wait -n needs bash >= 5.1.
+    wait -n $pid_v $pid_a
+    first_rc=$?
+    if [[ $first_rc -ne 0 ]]; then
+        trap '' SIGTERM SIGINT
+        kill_all
+    fi
+
+    wait $pid_v
+    rc_v=$?
+    wait $pid_a
+    rc_a=$?
+else
+    wait $pid_v
+    rc_v=$?
+    rc_a=0
 fi
-
-wait $pid_v
-rc_v=$?
-wait $pid_a
-rc_a=$?
 
 if [[ $rc_v -ne 0 || $rc_a -ne 0 ]]; then
     [[ $rc_v -ne 0 ]] && echo "ERROR:Video encoding failed"
@@ -706,6 +826,7 @@ if [[ $rc_v -ne 0 || $rc_a -ne 0 ]]; then
 fi
 
 FFMPEG_CMD_A=$(cat "$AUDIO_CMD_FILE" 2>/dev/null)
+[[ $has_audio -eq 0 ]] && FFMPEG_CMD_A="no audio stream in source"
 rm -f "$AUDIO_CMD_FILE" "$audio_log"
 
 # --- FINALIZATION ---
@@ -715,28 +836,34 @@ echo "STATUS:Finalizing output file with correct metadata..."
 
 # Neither branch seeks, so start times survive and mkvmerge needs no realignment.
 
-# Global tags XML: embeds both branches' ffmpeg commands for reproducibility.
+# Global tags XML: embeds both branches' ffmpeg commands for reproducibility
+# and the job identity so a competing node can recognise its own output.
 TAGS_XML=$(mktemp)
 FFMPEG_CMD_XML_V=$(printf '%s' "$FFMPEG_CMD_V" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')
 FFMPEG_CMD_XML_A=$(printf '%s' "$FFMPEG_CMD_A" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')
-printf '<?xml version="1.0" encoding="UTF-8"?>\n<Tags>\n  <Tag>\n    <Simple>\n      <Name>ENCODER_SETTINGS</Name>\n      <String>%s\n%s</String>\n    </Simple>\n  </Tag>\n</Tags>\n' "$FFMPEG_CMD_XML_V" "$FFMPEG_CMD_XML_A" > "$TAGS_XML"
+JOB_ID_XML=$(printf '%s' "$CONVERSION_JOB_ID" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<Tags>\n  <Tag>\n    <Simple>\n      <Name>ENCODER_SETTINGS</Name>\n      <String>%s\n%s</String>\n    </Simple>\n  </Tag>\n  <Tag>\n    <Simple>\n      <Name>CONVERSION_JOB_ID</Name>\n      <String>%s</String>\n    </Simple>\n  </Tag>\n</Tags>\n' "$FFMPEG_CMD_XML_V" "$FFMPEG_CMD_XML_A" "$JOB_ID_XML" > "$TAGS_XML"
 
-# Use mkvmerge to join the two branches, calculate BPS tags, and embed encoding metadata
+# Use mkvmerge to join the branches, calculate BPS tags, and embed encoding metadata
 pending_output=$(mktemp "${output_dir}/.$(basename "$OUTPUT_FILE").XXXXXXXX.tmp") || exit 1
-mkvmerge -o "$pending_output" --global-tags "$TAGS_XML" "$tmp_video" "$tmp_audio" >/dev/null 2>&1
+mux_inputs=("$tmp_video")
+[[ $has_audio -eq 1 ]] && mux_inputs+=("$tmp_audio")
+mkvmerge -o "$pending_output" --global-tags "$TAGS_XML" "${cover_attach_args[@]}" "${mux_inputs[@]}" >/dev/null 2>&1
 mkvmerge_status=$?
 rm -f "$TAGS_XML" "$tmp_video" "$tmp_audio"
 match_source_permissions "$pending_output"
 
 output_duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$pending_output" 2>/dev/null)
 source_duration=$(mapped_source_duration)
-duration_valid=$(awk -v source="$source_duration" -v output="$output_duration" 'BEGIN { delta=source-output; if (delta<0) delta=-delta; print (source>0 && output>0 && delta<=2) ? 1 : 0 }')
+duration_state=$(duration_check "$source_duration" "$output_duration")
 if [[ $mkvmerge_status -gt 1 || ! -s "$pending_output" ]]; then
     echo "STATUS:mkvmerge failed (exit status $mkvmerge_status)"
     echo "ERROR:Failed to finalize output file"
     exit 1
 fi
-if [[ "$duration_valid" != 1 ]]; then
+if [[ "$duration_state" == "unknown" ]]; then
+    echo "STATUS:Source duration is unknown (output ${output_duration:-unknown}s); keeping the muxed file"
+elif [[ "$duration_state" != "ok" ]]; then
     echo "STATUS:Duration mismatch after mux: mapped source ${source_duration:-unknown}s vs output ${output_duration:-unknown}s"
     echo "ERROR:Failed to finalize output file"
     exit 1

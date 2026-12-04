@@ -51,6 +51,41 @@ def _write(ledger: dict) -> None:
         raise
 
 
+def _create(ledger: dict) -> bool:
+    """Publish the ledger only if no other node created it first.
+
+    The file is written beside its destination and linked into place, so a
+    crash never leaves a truncated ledger that no node can read.
+    """
+    path = ledger_path()
+    # Nodes reach the share under different uids; any of them may lead next.
+    try:
+        path.parent.mkdir(parents=True)
+        os.chmod(path.parent, 0o777)
+    except FileExistsError:
+        pass
+
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        os.fchmod(fd, 0o666)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(ledger, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(tmp_name, path)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        Path(tmp_name).unlink(missing_ok=True)
+
+
+async def create_ledger(ledger: dict) -> bool:
+    """Claim a missing ledger; False when another node got there first."""
+    return await asyncio.to_thread(_create, ledger)
+
+
 async def read_ledger() -> Optional[dict]:
     return await asyncio.to_thread(_read)
 

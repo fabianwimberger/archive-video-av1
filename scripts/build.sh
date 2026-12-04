@@ -3,7 +3,7 @@
 set -e
 
 OPUS_VERSION="${OPUS_VERSION:-1.6.1}"
-SVT_AV1_VERSION="${SVT_AV1_VERSION:-4.3.0}"
+SVT_AV1_VERSION="${SVT_AV1_VERSION:-4.3.1}"
 BUILD_TYPE="${1:-}"  # "pgo-generate", "pgo-train", or "pgo-use"
 PREFERRED_AUDIO_LANGUAGES="${PREFERRED_AUDIO_LANGUAGES:-ger,deu,de,eng,en}"
 
@@ -187,7 +187,12 @@ train_pgo() {
         echo "    Training offset: ${train_ss}s"
 
         echo "  Stage: crop_detect"
-        crop=$(ffmpeg -hide_banner -ss "$train_ss" -i "$f" -t 1 -vf cropdetect=round=4 -an -f null - 2>&1 | grep -o 'crop=[0-9:]*' | tail -1)
+        # Without pipefail, tail's success would hide an ffmpeg that failed to run.
+        if ! crop_log=$(ffmpeg -hide_banner -ss "$train_ss" -i "$f" -t 1 -vf cropdetect=round=4 -an -f null - 2>&1); then
+            echo "ERROR: Crop detection could not run for $basename_f"
+            exit 1
+        fi
+        crop=$(echo "$crop_log" | grep -o 'crop=[0-9:]*' | tail -1)
         if [ -z "$crop" ]; then
             echo "WARNING: Crop detection failed for $basename_f, skipping this sample"
             continue
