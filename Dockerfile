@@ -5,6 +5,11 @@ ARG UBUNTU_IMAGE="ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88
 # versions no matter when the image is built.
 ARG APT_SNAPSHOT="20261201T000000Z"
 
+# Training samples arrive as the named build context "samples". Defining an
+# empty stage under that name keeps a build without the context working; the
+# context replaces the stage when it is passed.
+FROM scratch AS samples
+
 # The minimal image ships no trust store. This bundle was taken from the same
 # snapshot and lets apt reach it over HTTPS; the snapshot's ca-certificates
 # package then replaces it, so no package comes from the moving archive.
