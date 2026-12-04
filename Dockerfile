@@ -26,7 +26,7 @@ FROM packages AS codec-source
 
 ARG FFMPEG_VERSION="9.1"
 ARG OPUS_VERSION="1.6.1"
-ARG SVT_AV1_VERSION="4.3.0"
+ARG SVT_AV1_VERSION="4.3.1"
 ARG ENABLE_PGO="false"
 ARG ENABLE_LTO="true"
 ARG ARCH_FLAGS
@@ -35,7 +35,7 @@ ARG ARCH_FLAGS
 # matching *_VERSION when bumping.
 ARG FFMPEG_SHA256="a7a5c7219a9232e2017f7584922b50e96c1d6d7b55737184f94e394a229d13c7"
 ARG OPUS_SHA256="6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
-ARG SVT_AV1_SHA256="95ce8fc2381ba707e65ac8b9b2e165915bfbe9cd4d2f7b0f58d64ce31bd98f6d"
+ARG SVT_AV1_SHA256="ad94f481cb74821af183f37f4533fc52324b76ffbd98ec7723e282bab0cf9fc4"
 
 ENV PGO_DIR="/build/profiles"
 ENV ARCH_FLAGS=${ARCH_FLAGS}
@@ -56,9 +56,11 @@ RUN mkdir /build/source && cd /build/source && \
     wget -nv "https://ftp.osuosl.org/pub/xiph/releases/opus/opus-${OPUS_VERSION}.tar.gz" && \
     echo "${OPUS_SHA256}  opus-${OPUS_VERSION}.tar.gz" | sha256sum -c - && \
     tar -xzf "opus-${OPUS_VERSION}.tar.gz" -C /build && \
-    wget -nv "https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v${SVT_AV1_VERSION}/SVT-AV1-v${SVT_AV1_VERSION}.tar.gz" && \
+    wget -nv -O "SVT-AV1-v${SVT_AV1_VERSION}.tar.gz" \
+        "https://github.com/AOMediaCodec/SVT-AV1/archive/refs/tags/v${SVT_AV1_VERSION}.tar.gz" && \
     echo "${SVT_AV1_SHA256}  SVT-AV1-v${SVT_AV1_VERSION}.tar.gz" | sha256sum -c - && \
     tar -xzf "SVT-AV1-v${SVT_AV1_VERSION}.tar.gz" -C /build && \
+    mv "/build/SVT-AV1-${SVT_AV1_VERSION}" "/build/SVT-AV1-v${SVT_AV1_VERSION}" && \
     wget -nv "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.gz" && \
     echo "${FFMPEG_SHA256}  ffmpeg-${FFMPEG_VERSION}.tar.gz" | sha256sum -c - && \
     tar -xzf "ffmpeg-${FFMPEG_VERSION}.tar.gz" -C /build && \
