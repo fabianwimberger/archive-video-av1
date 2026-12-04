@@ -26,7 +26,7 @@ FROM packages AS codec-source
 
 ARG FFMPEG_VERSION="9.1"
 ARG OPUS_VERSION="1.6.1"
-ARG SVT_AV1_VERSION="4.3.0"
+ARG SVT_AV1_VERSION="4.3.1"
 ARG ENABLE_PGO="false"
 ARG ENABLE_LTO="true"
 ARG ARCH_FLAGS
@@ -35,7 +35,7 @@ ARG ARCH_FLAGS
 # matching *_VERSION when bumping.
 ARG FFMPEG_SHA256="a7a5c7219a9232e2017f7584922b50e96c1d6d7b55737184f94e394a229d13c7"
 ARG OPUS_SHA256="6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
-ARG SVT_AV1_SHA256="95ce8fc2381ba707e65ac8b9b2e165915bfbe9cd4d2f7b0f58d64ce31bd98f6d"
+ARG SVT_AV1_SHA256="ad94f481cb74821af183f37f4533fc52324b76ffbd98ec7723e282bab0cf9fc4"
 
 ENV PGO_DIR="/build/profiles"
 ENV ARCH_FLAGS=${ARCH_FLAGS}
@@ -56,9 +56,11 @@ RUN mkdir /build/source && cd /build/source && \
     wget -nv "https://ftp.osuosl.org/pub/xiph/releases/opus/opus-${OPUS_VERSION}.tar.gz" && \
     echo "${OPUS_SHA256}  opus-${OPUS_VERSION}.tar.gz" | sha256sum -c - && \
     tar -xzf "opus-${OPUS_VERSION}.tar.gz" -C /build && \
-    wget -nv "https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v${SVT_AV1_VERSION}/SVT-AV1-v${SVT_AV1_VERSION}.tar.gz" && \
-    echo "${SVT_AV1_SHA256}  SVT-AV1-v${SVT_AV1_VERSION}.tar.gz" | sha256sum -c - && \
-    tar -xzf "SVT-AV1-v${SVT_AV1_VERSION}.tar.gz" -C /build && \
+    wget -nv -O "SVT-AV1-${SVT_AV1_VERSION}.tar.gz" \
+        "https://github.com/AOMediaCodec/SVT-AV1/archive/refs/tags/v${SVT_AV1_VERSION}.tar.gz" && \
+    echo "${SVT_AV1_SHA256}  SVT-AV1-${SVT_AV1_VERSION}.tar.gz" | sha256sum -c - && \
+    tar -xzf "SVT-AV1-${SVT_AV1_VERSION}.tar.gz" -C /build && \
+    mv "/build/SVT-AV1-${SVT_AV1_VERSION}" "/build/SVT-AV1-v${SVT_AV1_VERSION}" && \
     wget -nv "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.gz" && \
     echo "${FFMPEG_SHA256}  ffmpeg-${FFMPEG_VERSION}.tar.gz" | sha256sum -c - && \
     tar -xzf "ffmpeg-${FFMPEG_VERSION}.tar.gz" -C /build && \
@@ -151,7 +153,7 @@ COPY LICENSE DOCKER_LICENSES.md /usr/share/licenses/archive-video-av1/
 # once, where it runs from and resolves alembic.ini and the frontend.
 # uv is mounted for this step only, so it doesn't end up in the image.
 COPY pyproject.toml uv.lock ./
-RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490,source=/uv,target=/bin/uv \
+RUN --mount=from=ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb,source=/uv,target=/bin/uv \
     UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
     UV_PYTHON=python3 UV_PROJECT_ENVIRONMENT=/app/venv \
     uv sync --frozen --no-install-project --no-cache \
