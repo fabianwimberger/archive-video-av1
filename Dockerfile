@@ -56,10 +56,10 @@ RUN mkdir /build/source && cd /build/source && \
     wget -nv "https://ftp.osuosl.org/pub/xiph/releases/opus/opus-${OPUS_VERSION}.tar.gz" && \
     echo "${OPUS_SHA256}  opus-${OPUS_VERSION}.tar.gz" | sha256sum -c - && \
     tar -xzf "opus-${OPUS_VERSION}.tar.gz" -C /build && \
-    wget -nv -O "SVT-AV1-v${SVT_AV1_VERSION}.tar.gz" \
+    wget -nv -O "SVT-AV1-${SVT_AV1_VERSION}.tar.gz" \
         "https://github.com/AOMediaCodec/SVT-AV1/archive/refs/tags/v${SVT_AV1_VERSION}.tar.gz" && \
-    echo "${SVT_AV1_SHA256}  SVT-AV1-v${SVT_AV1_VERSION}.tar.gz" | sha256sum -c - && \
-    tar -xzf "SVT-AV1-v${SVT_AV1_VERSION}.tar.gz" -C /build && \
+    echo "${SVT_AV1_SHA256}  SVT-AV1-${SVT_AV1_VERSION}.tar.gz" | sha256sum -c - && \
+    tar -xzf "SVT-AV1-${SVT_AV1_VERSION}.tar.gz" -C /build && \
     mv "/build/SVT-AV1-${SVT_AV1_VERSION}" "/build/SVT-AV1-v${SVT_AV1_VERSION}" && \
     wget -nv "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.gz" && \
     echo "${FFMPEG_SHA256}  ffmpeg-${FFMPEG_VERSION}.tar.gz" | sha256sum -c - && \
