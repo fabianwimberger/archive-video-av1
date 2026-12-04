@@ -1,26 +1,17 @@
 # syntax=docker/dockerfile:1
-# Digest-pinned so a rebuild of the same commit uses the same base image.
+# The base image and the uv image below are digest-pinned, and Dependabot
+# watches both. Packages come from the normal Ubuntu archive: apt has no
+# datasource a bot can watch, so a pinned snapshot only goes stale unseen and
+# ties every build to one host.
 ARG UBUNTU_IMAGE="ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd"
-# Fixed archive snapshot: every package in both stages resolves to the same
-# versions no matter when the image is built.
-ARG APT_SNAPSHOT="20261201T000000Z"
 
-# The minimal image ships no trust store. This bundle was taken from the same
-# snapshot and lets apt reach it over HTTPS; the snapshot's ca-certificates
-# package then replaces it, so no package comes from the moving archive.
+# Training samples arrive as the named build context "samples". Defining an
+# empty stage under that name keeps a build without the context working; the
+# context replaces the stage when it is passed.
+FROM scratch AS samples
+
 FROM ${UBUNTU_IMAGE} AS packages
-ARG APT_SNAPSHOT
 ENV DEBIAN_FRONTEND=noninteractive
-COPY docker/ubuntu-ca-certificates.crt /usr/local/share/ca-certificates-bootstrap.crt
-# The snapshot host answers 5xx under load, and apt's default 3 retries were
-# not enough; a longer backoff keeps one flaky response from failing the build.
-RUN set -eu; \
-    printf '%s\n' 'Acquire::Retries "10";' > /etc/apt/apt.conf.d/99-retries; \
-    sed -i "s|http://archive.ubuntu.com/ubuntu/|https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/|; s|http://security.ubuntu.com/ubuntu/|https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/|" /etc/apt/sources.list.d/ubuntu.sources; \
-    apt-get -o Acquire::https::CaInfo=/usr/local/share/ca-certificates-bootstrap.crt update -qq; \
-    apt-get -o Acquire::https::CaInfo=/usr/local/share/ca-certificates-bootstrap.crt install -y -qq --no-install-recommends ca-certificates; \
-    apt-get update -qq; \
-    rm -rf /var/lib/apt/lists/*
 
 FROM packages AS codec-source
 
@@ -106,7 +97,9 @@ RUN echo "=== Checking profile availability ==="; \
     if [ "$ENABLE_PGO" = "true" ]; then \
         profile_count=$(find "$PGO_DIR" -name '*.gcda' 2>/dev/null | wc -l); \
         if [ "$profile_count" -eq 0 ]; then \
-            echo "WARNING: PGO was enabled but no profile data was generated (no sample videos found); built without PGO optimization"; \
+            echo "ERROR: ENABLE_PGO is true but no training samples were provided"; \
+            echo "Pass --build-context samples=./sample (make build does this) or set ENABLE_PGO=false"; \
+            exit 1; \
         elif [ "$profile_count" -lt 10 ]; then \
             echo "ERROR: PGO was enabled but only $profile_count profile files were generated (expected at least 10)"; \
             echo "This indicates PGO training failed or samples were insufficient"; \

@@ -5,6 +5,35 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.14.0] - 2026-12-04
+
+Conversions finish on inputs that used to fail, and every pinned dependency is at its current release.
+
+### Fixes
+
+- Sources without an audio track, video-only files, mov_text subtitles in a Matroska output and files with an unknown duration convert instead of failing.
+- Cover art and attachments carry into the output.
+- A conversion whose output file is in use waits and retries instead of failing.
+- History date filters cover the whole selected day, and clearing old history no longer removes entries from the same day.
+- Custom settings are applied when no preset is selected.
+- Saving a preset from history rejects empty and invalid names.
+- Deleting originals works again after history pruning, and an interrupted remux is verified before it replaces a file.
+- PGO training fails the build when it cannot read a sample instead of skipping it.
+- A plain `docker build` works again and no longer sends or stores the training samples; the base image and uv stay digest-pinned, while Ubuntu packages come from the normal archive.
+- A PGO build without training samples stops with a message instead of producing an untrained image.
+
+### Dependencies
+
+- fastapi 0.165.1, uvicorn 0.55.0, httpx 0.29.0.
+- SVT-AV1 4.3.1: about 15% less CPU for random access at preset 5, with output within noise of 4.3.0.
+- uv 0.13.12 in the build image, setup-uv 10.4.2.
+
+### Documentation & Links
+
+- [README](https://github.com/fabianwimberger/archive-video-av1#readme)
+- [Docker image licenses and corresponding source](https://github.com/fabianwimberger/archive-video-av1/blob/v1.14.0/DOCKER_LICENSES.md)
+- [Full changelog](https://github.com/fabianwimberger/archive-video-av1/compare/v1.13.0...v1.14.0)
+
 ## [v1.13.0] - 2026-11-20
 
 Picks up FFmpeg 9.1, which hardens MP4 demuxing against crafted files.

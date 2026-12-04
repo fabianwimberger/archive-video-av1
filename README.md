@@ -70,9 +70,10 @@ make up
 ```
 
 The PGO training videos in `sample/` reach the build as the named build context
-`samples`; `make` supplies it, so nothing else is needed. A direct Docker build
-has to pass it as well (`--build-context samples=./sample`, or
-`--build-context samples=./docker/samples` without PGO).
+`samples`, and `make` supplies it. A plain `docker build` or
+`docker compose build` runs without them: with `ENABLE_PGO` off it builds a
+standard image, and with PGO on it stops with a message asking for
+`--build-context samples=./sample`.
 
 ## How It Works
 
