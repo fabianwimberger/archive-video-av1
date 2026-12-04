@@ -35,7 +35,7 @@ Files without a recognized prefix (`default_`, `animated_`, `grainy_`, `verygrai
 
 The speedup depends on the CPU, input content, and encoder settings. Compare otherwise identical builds with LTO alone and LTO plus PGO, using representative videos outside the training set. Keep architecture flags, encoder settings, and thread counts the same to isolate the effect of PGO.
 
-Profile mismatches fail the build. Missing profiles still produce compiler warnings; the profile-file count does not establish how much encoder code was trained or whether encoding became faster. With no profiles available, the build falls back to a standard build.
+Profile mismatches fail the build. Missing profiles still produce compiler warnings; the profile-file count does not establish how much encoder code was trained or whether encoding became faster. A PGO build with no samples fails instead of shipping an untrained image.
 
 ## Skip PGO
 
@@ -46,12 +46,9 @@ make build ENABLE_PGO=false
 ```
 
 `make` then points the `samples` build context at the empty `docker/samples`
-directory, so these videos are not sent to the builder. A direct Compose build
-has to do the same, because `--build-arg` does not change Compose variables:
-
-```bash
-SAMPLES_CONTEXT=./docker/samples docker compose build --build-arg ENABLE_PGO=false
-```
+directory, so these videos are not sent to the builder. A plain
+`docker compose build` needs no flags: without the context the build has no
+training videos and, with PGO off, nothing to do with them.
 
 ## Note
 
