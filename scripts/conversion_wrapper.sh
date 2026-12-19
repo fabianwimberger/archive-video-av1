@@ -305,6 +305,16 @@ select_cover_ords() {
     done
 }
 
+# A copied cover stream needs real frame dimensions; Matroska cannot mux an
+# attached_pic stream that probes without them. Such a stream is skipped
+# instead of copied into the video branch.
+cover_has_dimensions() {
+    local ord="$1" width height
+    width=$(probe_field "$ord" width)
+    height=$(probe_field "$ord" height)
+    [[ "$width" =~ ^[1-9][0-9]*$ && "$height" =~ ^[1-9][0-9]*$ ]]
+}
+
 video_ord=$(select_main_video_ord)
 if [[ -z "$video_ord" ]]; then
     echo "ERROR:No video stream found"
@@ -322,6 +332,10 @@ cover_count=0
 cover_streams=0
 cover_attach_args=()
 for probe_ord in $(select_cover_ords); do
+    if ! cover_has_dimensions "$probe_ord"; then
+        echo "STATUS:Skipping attached cover image without usable dimensions"
+        continue
+    fi
     cover_count=$((cover_count + 1))
     case "$(probe_field "$probe_ord" codec_name)" in
         mjpeg) cover_ext=jpg; cover_mime=image/jpeg ;;
