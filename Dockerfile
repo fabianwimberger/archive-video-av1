@@ -146,7 +146,7 @@ COPY LICENSE DOCKER_LICENSES.md /usr/share/licenses/archive-video-av1/
 # once, where it runs from and resolves alembic.ini and the frontend.
 # uv is mounted for this step only, so it doesn't end up in the image.
 COPY pyproject.toml uv.lock ./
-RUN --mount=from=ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb,source=/uv,target=/bin/uv \
+RUN --mount=from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f,source=/uv,target=/bin/uv \
     UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
     UV_PYTHON=python3 UV_PROJECT_ENVIRONMENT=/app/venv \
     uv sync --frozen --no-install-project --no-cache \
