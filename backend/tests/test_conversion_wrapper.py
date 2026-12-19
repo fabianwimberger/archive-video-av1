@@ -166,6 +166,44 @@ def test_cover_stream_before_the_main_video_keeps_the_video():
     assert lines[1:] == ["0"]
 
 
+def test_cover_stream_without_dimensions_is_skipped():
+    probe = "\n".join(
+        [
+            'streams.stream.0.codec_type="video"',
+            "streams.stream.0.index=0",
+            "streams.stream.0.disposition.attached_pic=1",
+            'streams.stream.0.codec_name="mjpeg"',
+            "streams.stream.0.width=0",
+            "streams.stream.0.height=0",
+            'streams.stream.1.codec_type="video"',
+            "streams.stream.1.index=1",
+            "streams.stream.1.disposition.attached_pic=0",
+            'streams.stream.1.codec_name="h264"',
+            "streams.stream.1.width=1920",
+            "streams.stream.1.height=1080",
+            'streams.stream.2.codec_type="video"',
+            "streams.stream.2.index=2",
+            "streams.stream.2.disposition.attached_pic=1",
+            'streams.stream.2.codec_name="png"',
+            "streams.stream.2.width=600",
+            "streams.stream.2.height=600",
+        ]
+    )
+    output = _run_probe_helpers(
+        probe,
+        ("probe_get", "probe_field", "cover_has_dimensions"),
+        "if cover_has_dimensions 0; then echo copied; else echo skipped; fi; "
+        "if cover_has_dimensions 2; then echo copied; else echo skipped; fi",
+    )
+    assert output.splitlines() == ["skipped", "copied"]
+
+    script = WRAPPER.read_text()
+    assert 'if ! cover_has_dimensions "$probe_ord"; then' in script
+    assert script.index('if ! cover_has_dimensions "$probe_ord"; then') < script.index(
+        'cover_map="${cover_map} -map 0:${probe_ord}"'
+    )
+
+
 def test_video_branch_maps_the_selected_video_stream():
     script = WRAPPER.read_text()
 
