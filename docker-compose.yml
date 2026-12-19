@@ -3,6 +3,7 @@ services:
     image: ghcr.io/fabianwimberger/archive-video-av1:latest
     container_name: convert-service
     restart: unless-stopped
+    mem_limit: 8g
     ports:
       - "8000:8000"
       # - "9988:9988/udp"
