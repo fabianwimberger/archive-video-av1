@@ -5,6 +5,25 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.15.0] - 2026-12-19
+
+Conversions no longer fail on sources whose attached cover art has no usable dimensions, and pinned dependencies are current.
+
+### Fixes
+
+- Cover art streams without usable dimensions are skipped instead of copied into the output.
+
+### Dependencies
+
+- fastapi 0.168.3, uvicorn 0.58.0, sqlalchemy 2.1.10, python-multipart 0.0.37, ruff 0.17.8, mypy 2.5.0.
+- uv 0.14.0 in the build image.
+
+### Documentation & Links
+
+- [README](https://github.com/fabianwimberger/archive-video-av1#readme)
+- [Docker image licenses and corresponding source](https://github.com/fabianwimberger/archive-video-av1/blob/v1.15.0/DOCKER_LICENSES.md)
+- [Full changelog](https://github.com/fabianwimberger/archive-video-av1/compare/v1.14.0...v1.15.0)
+
 ## [v1.14.0] - 2026-12-04
 
 Conversions finish on inputs that used to fail, and every pinned dependency is at its current release.
