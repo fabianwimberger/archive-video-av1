@@ -300,6 +300,59 @@ class TestClusterStatus:
         assert jobs == []
 
 
+class TestWorkerLoopIdle:
+    @pytest.mark.asyncio
+    async def test_idle_wait_uses_wake_event(self, monkeypatch):
+        queue = JobQueue()
+        queue.running = True
+        queue._paused_event = asyncio.Event()
+        queue._paused_event.set()
+        queue._wake_event = asyncio.Event()
+        claims = 0
+
+        async def claim(_db):
+            nonlocal claims
+            claims += 1
+            queue.running = False
+            return None
+
+        waited = []
+
+        async def wait_for(awaitable, timeout):
+            waited.append(timeout)
+            awaitable.close()
+            return True
+
+        monkeypatch.setattr(queue, "_claim_next_job", claim)
+        monkeypatch.setattr(asyncio, "wait_for", wait_for)
+        await queue._worker_loop()
+
+        assert claims == 1
+        assert waited == [5.0]
+
+    @pytest.mark.asyncio
+    async def test_idle_fallback_sleeps_between_polls(self, monkeypatch):
+        queue = JobQueue()
+        queue.running = True
+        queue._paused_event = asyncio.Event()
+        queue._paused_event.set()
+        queue._wake_event = None
+        slept = []
+
+        async def claim(_db):
+            queue.running = False
+            return None
+
+        async def sleep(seconds):
+            slept.append(seconds)
+
+        monkeypatch.setattr(queue, "_claim_next_job", claim)
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        await queue._worker_loop()
+
+        assert slept == [5.0]
+
+
 class TestQueuePauseRehydration:
     @pytest.mark.asyncio
     async def test_start_worker_rehydrates_paused_state(
