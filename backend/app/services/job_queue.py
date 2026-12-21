@@ -249,11 +249,11 @@ class JobQueue:
                     if self._wake_event:
                         self._wake_event.clear()
                         try:
-                            await asyncio.wait_for(self._wake_event.wait(), timeout=1.0)
+                            await asyncio.wait_for(self._wake_event.wait(), timeout=5.0)
                         except asyncio.TimeoutError:
                             pass
                     else:
-                        await asyncio.sleep(1.0)
+                        await asyncio.sleep(5.0)
                     continue
 
                 self.current_job_id = job.id
