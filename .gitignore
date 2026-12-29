@@ -44,3 +44,6 @@ temp/
 
 # Docker overrides (user-specific)
 docker-compose.override.yml
+
+# Documentation build
+/site/
