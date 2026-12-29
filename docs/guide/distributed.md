@@ -1,3 +1,7 @@
+---
+icon: lucide/network
+---
+
 # Distributed Processing
 
 Several trusted LAN devices can run the container and share one AV1 queue. Jobs can be queued from any node; an elected leader hands pending work to idle peers, and every node shows the same queue with its worker assignments. Cluster state is shown on the Cluster page and at `/api/cluster/status`.
