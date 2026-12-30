@@ -40,9 +40,20 @@ class TestValidateConversionSettings:
         with pytest.raises(ValueError, match="Invalid audio bitrate"):
             validate_conversion_settings(settings)
 
+    def test_valid_high_crf(self):
+        settings = {
+            "crf": 63,
+            "encoder_preset": 4,
+            "svt_params": "",
+            "audio_bitrate": "96k",
+            "skip_crop_detect": False,
+            "max_resolution": 1080,
+        }
+        validate_conversion_settings(settings)
+
     def test_invalid_crf_range(self):
         settings = {
-            "crf": 60,
+            "crf": 64,
             "encoder_preset": 4,
             "svt_params": "",
             "audio_bitrate": "96k",
