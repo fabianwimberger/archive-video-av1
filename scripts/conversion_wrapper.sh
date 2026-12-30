@@ -381,23 +381,16 @@ echo "STATUS:Detected video codec: $video_codec"
 # --- HDR DETECTION ---
 color_transfer=$(probe_field "$video_ord" color_transfer)
 color_primaries=$(probe_field "$video_ord" color_primaries)
-color_space=$(probe_field "$video_ord" color_space)
 
 is_hdr=0
 hdr_type=""
-tc_value=""
-color_trc_name=""
 
 if [[ "$color_transfer" == "smpte2084" ]]; then
     is_hdr=1
     hdr_type="HDR10"
-    tc_value=16
-    color_trc_name="smpte2084"
 elif [[ "$color_transfer" == "arib-std-b67" ]]; then
     is_hdr=1
     hdr_type="HLG"
-    tc_value=18
-    color_trc_name="arib-std-b67"
 fi
 
 # Check for Dolby Vision RPU side data
@@ -407,58 +400,13 @@ dv_profile=$(ffprobe -v error -select_streams v:0 \
 
 if [[ -n "$dv_profile" ]]; then
     echo "STATUS:Dolby Vision profile $dv_profile detected; RPU will be discarded, output color may not match the source"
-    if [[ -z "$tc_value" ]]; then
-        # Untagged base layer (e.g. profile 5) - leave metadata as detected.
-        :
-    else
-        is_hdr=1
+    if [[ $is_hdr -eq 1 ]]; then
         hdr_type="DV"
     fi
 fi
 
 if [[ $is_hdr -eq 1 ]]; then
     echo "STATUS:HDR detected: $hdr_type (transfer=$color_transfer, primaries=$color_primaries)"
-fi
-
-# --- HDR METADATA EXTRACTION ---
-mastering_display=""
-content_light=""
-
-if [[ $is_hdr -eq 1 && "$color_transfer" == "smpte2084" ]]; then
-    echo "STATUS:Extracting HDR10 static metadata..."
-    # Use -show_frames (not -show_entries frame=side_data_list) to get populated side data
-    hdr_side_data=$(ffprobe -v quiet -select_streams v:0 \
-        -show_frames -read_intervals "%+#1" \
-        -print_format json "$INPUT_FILE" 2>/dev/null)
-
-    if [[ -n "$hdr_side_data" ]]; then
-        # Values are fractions like "34000/50000" - divide to get SVT-AV1's format.
-        extract_frac() { echo "$hdr_side_data" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([0-9]*\/[0-9]*\)\".*/\1/p" | head -1 | awk -F'/' '{printf "%.4f", $1/$2}'; }
-        red_x=$(extract_frac red_x)
-        red_y=$(extract_frac red_y)
-        green_x=$(extract_frac green_x)
-        green_y=$(extract_frac green_y)
-        blue_x=$(extract_frac blue_x)
-        blue_y=$(extract_frac blue_y)
-        white_x=$(extract_frac white_point_x)
-        white_y=$(extract_frac white_point_y)
-        min_lum=$(extract_frac min_luminance)
-        max_lum=$(extract_frac max_luminance)
-
-        if [[ -n "$green_x" && -n "$green_y" && -n "$blue_x" && -n "$blue_y" && -n "$red_x" && -n "$red_y" && -n "$white_x" && -n "$white_y" && -n "$max_lum" && -n "$min_lum" ]]; then
-            mastering_display="G(${green_x},${green_y})B(${blue_x},${blue_y})R(${red_x},${red_y})WP(${white_x},${white_y})L(${max_lum},${min_lum})"
-            echo "STATUS:Mastering display: $mastering_display"
-        fi
-
-        # Extract content light level (unquoted integers in JSON)
-        max_cll=$(echo "$hdr_side_data" | sed -n 's/.*"max_content"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -1)
-        max_fall=$(echo "$hdr_side_data" | sed -n 's/.*"max_average"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -1)
-
-        if [[ -n "$max_cll" && -n "$max_fall" ]]; then
-            content_light="${max_cll},${max_fall}"
-            echo "STATUS:Content light level: MaxCLL=$max_cll, MaxFALL=$max_fall"
-        fi
-    fi
 fi
 
 crop=""
@@ -648,7 +596,6 @@ fi
 needs_filter=0
 [[ -n "$crop" || -n "$scale_filter" ]] && needs_filter=1
 
-color_flags=""
 if [[ $is_av1 -eq 1 && $needs_filter -eq 0 ]]; then
     echo "STATUS:Video already AV1 with no filtering needed, copying video stream"
     video_params="-c:v copy"
@@ -657,27 +604,10 @@ else
         echo "STATUS:Video is AV1 but filtering required (crop/scale), re-encoding"
     fi
 
+    # FFmpeg 9.1 libsvtav1 passes HDR10/HLG color and static metadata through
+    # automatically from the input stream.
     if [[ $is_hdr -eq 1 ]]; then
-        hdr_svt="color-primaries=9:transfer-characteristics=${tc_value}:matrix-coefficients=9"
-
-        # Add mastering display if available (HDR10, not HLG)
-        if [[ -n "$mastering_display" ]]; then
-            hdr_svt="${hdr_svt}:mastering-display=${mastering_display}"
-        fi
-
-        if [[ -n "$content_light" ]]; then
-            hdr_svt="${hdr_svt}:content-light=${content_light}"
-        fi
-
-        if [[ -n "$SVT_PARAMS" ]]; then
-            SVT_PARAMS="${SVT_PARAMS}:${hdr_svt}"
-        else
-            SVT_PARAMS="$hdr_svt"
-        fi
-
-        # ffmpeg-level color metadata flags
-        color_flags="-color_primaries bt2020 -color_trc ${color_trc_name} -colorspace bt2020nc -color_range tv"
-        echo "STATUS:HDR encoding params applied ($hdr_type)"
+        echo "STATUS:HDR metadata passthrough active ($hdr_type)"
     fi
 
     # luminance-qp-bias reduces dark-scene blockiness; excluded for PQ/HDR10
@@ -691,11 +621,20 @@ else
         fi
     fi
 
+    # Time-based GOP scales consistently across 24/30/60 fps sources.
+    if [[ "$SVT_PARAMS" != *"keyint="* ]]; then
+        if [[ -n "$SVT_PARAMS" ]]; then
+            SVT_PARAMS="${SVT_PARAMS}:keyint=10s"
+        else
+            SVT_PARAMS="keyint=10s"
+        fi
+    fi
+
     svt_params_arg=""
     if [[ -n "$SVT_PARAMS" ]]; then
         svt_params_arg="-svtav1-params $SVT_PARAMS"
     fi
-    video_params="-c:v libsvtav1 -preset $PRESET -crf $CRF -g 225 $svt_params_arg"
+    video_params="-c:v libsvtav1 -preset $PRESET -crf $CRF $svt_params_arg"
 fi
 
 # --- AUDIO MEASUREMENT + ENCODE (branch A) ---
@@ -782,7 +721,7 @@ echo "STATUS:Encoding video and audio concurrently..."
 
 # Build the video-branch ffmpeg command (stored in MKV metadata for reproducibility)
 # Fonts and cover files travel with the subtitles as wrapped attachments.
-FFMPEG_CMD_V="ffmpeg -i \"$INPUT_FILE\" -map 0:$video_map -map 0:t?${cover_map} $sub_map -an -dn $vf $video_params $color_flags $sub_codec $cover_codecs -c:t copy -f matroska -y \"$tmp_video\""
+FFMPEG_CMD_V="ffmpeg -i \"$INPUT_FILE\" -map 0:$video_map -map 0:t?${cover_map} $sub_map -an -dn $vf $video_params $sub_codec $cover_codecs -c:t copy -f matroska -y \"$tmp_video\""
 echo "CMD:$FFMPEG_CMD_V"
 
 # Branch V: video (+ subtitles + attachments). The only process permitted to
@@ -792,7 +731,6 @@ nice -n 10 ffmpeg -v quiet -progress - -nostats \
     -map 0:$video_map -map 0:t? $cover_map $sub_map -an -dn \
     $vf \
     $video_params \
-    $color_flags \
     $sub_codec \
     $cover_codecs \
     -c:t copy \

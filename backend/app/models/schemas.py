@@ -16,7 +16,7 @@ from app.utils.validation import (
 
 
 class ConversionSettings(BaseModel):
-    crf: int = Field(default=26, ge=0, le=51, description="Constant Rate Factor (0-51)")
+    crf: int = Field(default=26, ge=0, le=63, description="Constant Rate Factor (0-63)")
     encoder_preset: int = Field(
         default=4, ge=0, le=13, description="Encoding preset (0=slowest, 13=fastest)"
     )
@@ -36,7 +36,7 @@ class ConversionSettings(BaseModel):
 class PresetBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     description: Optional[str] = None
-    crf: int = Field(..., ge=0, le=51)
+    crf: int = Field(..., ge=0, le=63)
     encoder_preset: int = Field(..., ge=0, le=13)
     svt_params: Optional[str] = ""
     audio_bitrate: str = Field(..., pattern=r"^\d+[kK]$")
@@ -51,7 +51,7 @@ class PresetCreate(PresetBase):
 class PresetUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=64)
     description: Optional[str] = None
-    crf: Optional[int] = Field(default=None, ge=0, le=51)
+    crf: Optional[int] = Field(default=None, ge=0, le=63)
     encoder_preset: Optional[int] = Field(default=None, ge=0, le=13)
     svt_params: Optional[str] = None
     audio_bitrate: Optional[str] = Field(default=None, pattern=r"^\d+[kK]$")

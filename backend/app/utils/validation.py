@@ -30,8 +30,8 @@ def validate_conversion_settings(settings: Dict[str, Any]) -> None:
         )
 
     crf = settings.get("crf")
-    if not isinstance(crf, int) or not (0 <= crf <= 51):
-        raise ValueError("CRF must be an integer between 0 and 51.")
+    if not isinstance(crf, int) or not (0 <= crf <= 63):
+        raise ValueError("CRF must be an integer between 0 and 63.")
 
     preset = settings.get("encoder_preset")
     if not isinstance(preset, int) or not (0 <= preset <= 13):

@@ -20,9 +20,9 @@ if [ "$ENABLE_LTO" = "false" ]; then
     # FFmpeg's configure has no --disable-lto counterpart; omit the flag entirely.
     FFMPEG_LTO_FLAG=""
 else
-    BASE_CFLAGS="${ARCH_FLAGS:+$ARCH_FLAGS }-O3 -flto -fomit-frame-pointer"
-    BASE_LDFLAGS="-Wl,-O3 -Wl,--gc-sections -flto"
-    FFMPEG_LTO_FLAG="--enable-lto"
+    BASE_CFLAGS="${ARCH_FLAGS:+$ARCH_FLAGS }-O3 -flto=auto -fomit-frame-pointer"
+    BASE_LDFLAGS="-Wl,-O3 -Wl,--gc-sections -flto=auto"
+    FFMPEG_LTO_FLAG="--enable-lto=auto"
 fi
 PGO_DIR="/build/profiles"
 
@@ -82,15 +82,11 @@ build_all() {
     cd /build/SVT-AV1-v${SVT_AV1_VERSION}
     rm -rf Build && mkdir Build && cd Build
     cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
-        -DBUILD_SHARED_LIBS=OFF -DCMAKE_C_FLAGS="$CFLAGS" -DCMAKE_CXX_FLAGS="$CFLAGS"
+        -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DBUILD_APPS=OFF \
+        -DCMAKE_C_FLAGS="$CFLAGS" -DCMAKE_CXX_FLAGS="$CFLAGS"
     echo "=== Building SVT-AV1 (${BUILD_TYPE:-standard}) ==="
-    make -j$(nproc) SvtAv1Enc
-    cp /build/SVT-AV1-v${SVT_AV1_VERSION}/Bin/Release/libSvtAv1Enc.a /usr/local/lib/
-    cp ../Source/API/*.h /usr/local/include/
-
-    # Create pkgconfig
-    mkdir -p /usr/local/lib/pkgconfig
-    printf '%s\n' "prefix=/usr/local" "exec_prefix=\${prefix}" "libdir=\${prefix}/lib" "includedir=\${prefix}/include" "" "Name: SvtAv1Enc" "Description: SVT-AV1 encoder" "Version: ${SVT_AV1_VERSION}" "Libs: -L\${libdir} -lSvtAv1Enc" "Libs.private: -lpthread -lm" "Cflags: -I\${includedir}" > /usr/local/lib/pkgconfig/SvtAv1Enc.pc
+    cmake --build . -j"$(nproc)"
+    cmake --install .
     pkg-config --exists SvtAv1Enc || { echo "ERROR: SvtAv1Enc.pc not found"; exit 1; }
     echo "SvtAv1Enc found: $(pkg-config --modversion SvtAv1Enc)"
 
@@ -227,60 +223,13 @@ train_pgo() {
             echo "    Scale: ${src_width}x${src_height} -> fit 1920x1080"
         fi
 
-        # Detect HDR for color flag training
+        # FFmpeg 9.1 libsvtav1 passes HDR10/HLG color and static metadata through
+        # automatically; only PQ detection is needed to skip luminance-qp-bias.
         color_transfer=$(ffprobe -v error -select_streams v:0 \
             -show_entries stream=color_transfer -of csv=p=0 "$f")
-        color_flags=""
-        svt_hdr=""
-        if [ "$color_transfer" = "smpte2084" ]; then
-            color_flags="-color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc -color_range tv"
-            svt_hdr=":color-primaries=9:transfer-characteristics=16:matrix-coefficients=9"
-            echo "    HDR: PQ/HDR10 detected"
-
-            # Mirrors conversion_wrapper.sh's mastering-display/content-light extraction.
-            hdr_side_data=$(ffprobe -v quiet -select_streams v:0 \
-                -show_frames -read_intervals "%+#1" \
-                -print_format json "$f" 2>/dev/null)
-
-            if [ -n "$hdr_side_data" ]; then
-                extract_frac() { echo "$hdr_side_data" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([0-9]*\/[0-9]*\)\".*/\1/p" | head -1 | awk -F'/' '{printf "%.4f", $1/$2}'; }
-                red_x=$(extract_frac red_x)
-                red_y=$(extract_frac red_y)
-                green_x=$(extract_frac green_x)
-                green_y=$(extract_frac green_y)
-                blue_x=$(extract_frac blue_x)
-                blue_y=$(extract_frac blue_y)
-                white_x=$(extract_frac white_point_x)
-                white_y=$(extract_frac white_point_y)
-                min_lum=$(extract_frac min_luminance)
-                max_lum=$(extract_frac max_luminance)
-
-                if [ -n "$green_x" ] && [ -n "$green_y" ] && [ -n "$blue_x" ] && [ -n "$blue_y" ] && \
-                   [ -n "$red_x" ] && [ -n "$red_y" ] && [ -n "$white_x" ] && [ -n "$white_y" ] && \
-                   [ -n "$max_lum" ] && [ -n "$min_lum" ]; then
-                    mastering_display="G(${green_x},${green_y})B(${blue_x},${blue_y})R(${red_x},${red_y})WP(${white_x},${white_y})L(${max_lum},${min_lum})"
-                    svt_hdr="${svt_hdr}:mastering-display=${mastering_display}"
-                    echo "    Mastering display: $mastering_display"
-                fi
-
-                max_cll=$(echo "$hdr_side_data" | sed -n 's/.*"max_content"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -1)
-                max_fall=$(echo "$hdr_side_data" | sed -n 's/.*"max_average"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -1)
-
-                if [ -n "$max_cll" ] && [ -n "$max_fall" ]; then
-                    content_light="${max_cll},${max_fall}"
-                    svt_hdr="${svt_hdr}:content-light=${content_light}"
-                    echo "    Content light level: MaxCLL=$max_cll, MaxFALL=$max_fall"
-                fi
-            fi
-        elif [ "$color_transfer" = "arib-std-b67" ]; then
-            color_flags="-color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc -color_range tv"
-            svt_hdr=":color-primaries=9:transfer-characteristics=18:matrix-coefficients=9"
-            echo "    HDR: HLG detected"
-        fi
-
-        # luminance-qp-bias: applies to SDR/HLG, excluded for PQ/HDR10.
+        svt_extra=":keyint=10s"
         if [ "$color_transfer" != "smpte2084" ]; then
-            svt_hdr="${svt_hdr}:luminance-qp-bias=10"
+            svt_extra="${svt_extra}:luminance-qp-bias=10"
         fi
 
         # Two invocations to mirror the video/audio branch split at runtime.
@@ -288,8 +237,7 @@ train_pgo() {
         echo "  Stage: encoding (video)"
         ffmpeg -hide_banner -ss "$train_ss" -i "$f" -map 0:v:0 -an -sn -dn -t 15 \
             -vf "$vf_chain" \
-            -c:v libsvtav1 -preset 4 -crf $preset_crf -g 225 -svtav1-params "${svt_base}${svt_hdr}" \
-            $color_flags \
+            -c:v libsvtav1 -preset 4 -crf $preset_crf -svtav1-params "${svt_base}${svt_extra}" \
             -f matroska -y /dev/null || { echo "ERROR: Video encoding failed"; exit 1; }
 
         echo "  Stage: encoding (audio)"

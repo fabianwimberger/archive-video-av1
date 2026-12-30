@@ -382,13 +382,15 @@ def test_pgo_training_numbers_match_builtin_presets():
 
 
 def test_pgo_training_matches_runtime_encode_constants():
-    """-preset/-g/luminance-qp-bias in build.sh must match conversion_wrapper.sh."""
+    """-preset/keyint/luminance-qp-bias in build.sh must match conversion_wrapper.sh."""
     build_script = BUILD_SCRIPT.read_text()
     wrapper_script = WRAPPER.read_text()
 
     assert all(p["encoder_preset"] == 4 for p in BUILTIN_PRESETS)
-    assert "-preset 4 -crf $preset_crf -g 225" in build_script
-    assert "-preset $PRESET -crf $CRF -g 225" in wrapper_script
+    assert "-preset 4 -crf $preset_crf -svtav1-params" in build_script
+    assert "-preset $PRESET -crf $CRF $svt_params_arg" in wrapper_script
+    assert ":keyint=10s" in build_script
+    assert "keyint=10s" in wrapper_script
 
     assert "luminance-qp-bias=10" in build_script
     assert 'luma_svt="luminance-qp-bias=10"' in wrapper_script
