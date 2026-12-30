@@ -1,6 +1,7 @@
 # Video files (PGO samples, test files)
 *.mkv
 *.mp4
+!docs/assets/*.mp4
 *.avi
 *.mov
 *.webm
