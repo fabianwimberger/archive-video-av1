@@ -5,6 +5,31 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.16.0] - 2026-12-30
+
+CRF now goes up to 63, keyframes come every 10 seconds at any frame rate, and an idle worker uses less CPU.
+
+### Features
+
+- CRF accepts values from 0 to 63 in the web UI, presets and API. The limit was 51.
+
+### Fixes
+
+- Keyframes are placed every 10 seconds instead of every 225 frames, so seeking works the same in 24, 30 and 60 fps videos. A `keyint` value in your own SVT-AV1 parameters still takes precedence.
+- An idle worker checks the queue every 5 seconds instead of every second. New jobs still start at once.
+- HDR10 and HLG colour and brightness data is passed through by FFmpeg 9.1 instead of being read and set by the conversion script.
+
+### Dependencies
+
+- fastapi 0.168.3 → 0.170.0.
+
+### Documentation & Links
+
+- [README](https://github.com/fabianwimberger/archive-video-av1#readme)
+- [Documentation](https://fabianwimberger.github.io/archive-video-av1/)
+- [Docker image licenses and corresponding source](https://github.com/fabianwimberger/archive-video-av1/blob/v1.16.0/DOCKER_LICENSES.md)
+- [Full changelog](https://github.com/fabianwimberger/archive-video-av1/compare/v1.15.0...v1.16.0)
+
 ## [v1.15.0] - 2026-12-19
 
 Conversions no longer fail on sources whose attached cover art has no usable dimensions, and pinned dependencies are current.
