@@ -11,8 +11,8 @@ there, not in a public issue.
 
 ## Network exposure
 
-The service has no built-in authentication — it is intended for trusted
-networks or behind a reverse proxy with auth. Bind to `127.0.0.1:8000:8000` to
+The service has no built-in authentication. Run it on a trusted network or
+behind a reverse proxy with authentication. Bind to `127.0.0.1:8000:8000` to
 restrict access to localhost.
 
 Distributed processing extends the queue across LAN peers; only enable it on a
@@ -20,6 +20,4 @@ trusted network. See [Distributed processing](../guide/distributed.md).
 
 ## Originals cleanup
 
-Deleting an original requires a completed conversion record whose source and
-output sizes still match the files. Keep conversion history until you finish
-removing originals; see [How it works](../guide/how-it-works.md#output-safety).
+Originals are deleted only when you choose to, and only with a matching conversion record. See [Output safety](../guide/how-it-works.md#output-safety).

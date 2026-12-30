@@ -1,68 +1,50 @@
-# Video Conversion Service
+# archive-video-av1
 
 [![CI](https://github.com/fabianwimberger/archive-video-av1/actions/workflows/ci.yml/badge.svg)](https://github.com/fabianwimberger/archive-video-av1/actions)
 [![codecov](https://codecov.io/gh/fabianwimberger/archive-video-av1/branch/main/graph/badge.svg)](https://codecov.io/gh/fabianwimberger/archive-video-av1)
 [![Docker](https://github.com/fabianwimberger/archive-video-av1/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/fabianwimberger/archive-video-av1/pkgs/container/archive-video-av1)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Self-hosted, web-based video conversion service running in Docker. It converts
-video files to AV1 via SVT-AV1 with real-time progress tracking, batch
-processing and a browser UI. See the
-[documentation](https://fabianwimberger.github.io/archive-video-av1/) for
-installation, presets, configuration, distributed processing and licenses.
+Self-hosted web app that converts your video files to AV1 with SVT-AV1, running in Docker.
 
-| Desktop | Mobile |
-|---------|--------|
-| <img src="assets/screenshot-desktop.png" alt="Desktop web UI" width="720"> | <img src="assets/screenshot-mobile.png" alt="Mobile web UI" width="260"> |
+**[Documentation](https://fabianwimberger.github.io/archive-video-av1/)** · [Releases](https://github.com/fabianwimberger/archive-video-av1/releases)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.gif">
+  <img alt="docker compose up in a terminal, then two videos are converted in the browser, appear in the history and ls lists the new _conv.mkv files" src="assets/demo-light.gif" width="960">
+</picture>
+
+*Real run on generated test videos, waiting time cut.*
+
+> [!WARNING]
+> There is no login. Keep the app on a trusted network or behind a reverse proxy with authentication.
 
 ## Quick Start
 
 ```bash
 git clone https://github.com/fabianwimberger/archive-video-av1.git
 cd archive-video-av1
-# set your library in docker-compose.yml: /path/to/your/videos:/videos
+# in docker-compose.yml, set your library: /path/to/your/videos:/videos
 docker compose up -d
 ```
 
-Open `http://localhost:8000`. The pre-built image runs on AMD64 and ARM64 and
-ships a generic FFmpeg build. See
-[Installation](https://fabianwimberger.github.io/archive-video-av1/getting-started/install/)
-for the standalone `docker run` command and image tags.
-
-### Build from source
-
-`make build` compiles FFmpeg with PGO, LTO and `-march=native` for the host it
-runs on:
-
-```bash
-cp docker-compose.override.yml.example docker-compose.override.yml   # set your video path here
-make build
-make up
-```
-
-See [Build from source](https://fabianwimberger.github.io/archive-video-av1/getting-started/build/)
-for the PGO samples context and build options.
+Open `http://localhost:8000`. The image runs on AMD64 and ARM64. To compile FFmpeg for your own CPU, see [Build from source](https://fabianwimberger.github.io/archive-video-av1/getting-started/build/).
 
 ## How It Works
 
-```text
-.mkv/.mp4 -> job queue -> crop + stream selection -> SVT-AV1 || loudnorm Opus -> mkvmerge -> <name>_conv.mkv
-                                                    \-> AV1 sources are skipped
+```mermaid
+flowchart LR
+    A([video files<br/>.mkv, .mp4]):::ext --> B[queue<br/>one job at a time]
+    B --> C[encode<br/>SVT-AV1 and Opus]
+    C --> D[check<br/>duration]
+    D --> E([new file<br/>name_conv.mkv]):::out
+    classDef default fill:#868d8614,stroke:#868d86
+    classDef ext stroke:#868d86,stroke-dasharray:4 3
+    classDef out fill:#2f9d9566,stroke:#2f9d95
 ```
 
-Outputs are published only after successful finalization and a duration check;
-existing outputs are never overwritten. Settings live on the Settings page, with
-environment overrides described in
-[Configuration](https://fabianwimberger.github.io/archive-video-av1/guide/configuration/).
-Several LAN nodes can share one queue through
-[Distributed processing](https://fabianwimberger.github.io/archive-video-av1/guide/distributed/).
-
-> **Security**: No built-in authentication — keep it on a trusted network or
-> behind a reverse proxy with auth. See
-> [Security](https://fabianwimberger.github.io/archive-video-av1/project/security/).
+The result is written next to the source, and an existing file is never overwritten. Originals stay until you delete them. Several machines can [share one queue](https://fabianwimberger.github.io/archive-video-av1/guide/distributed/).
 
 ## License
 
-MIT License — see [LICENSE](LICENSE),
-[Licenses](https://fabianwimberger.github.io/archive-video-av1/project/licenses/)
-and [DOCKER_LICENSES.md](DOCKER_LICENSES.md).
+MIT, see [LICENSE](LICENSE). The Docker image contains third-party software under other licenses, listed in [DOCKER_LICENSES.md](DOCKER_LICENSES.md).

@@ -1,77 +1,97 @@
 ---
 icon: lucide/house
+hide:
+  - navigation
+  - toc
+  - path
 ---
 
-# Video Conversion Service
+<div class="hero" markdown>
+<div class="hero__text" markdown>
 
-A self-hosted, web-based video conversion service running in Docker. It converts
-video files to AV1 via SVT-AV1 with real-time progress tracking, batch
-processing, and a browser UI.
+# Shrink your video library to AV1
 
-## Background
+A web app for your own server. Pick files in the browser, queue them and watch SVT-AV1 work through them.
 
-AV1 saves 30-50% on file size versus H.264, but encoding is slow and most tools
-are CLI-only. This runs SVT-AV1 behind a browser UI so batch jobs can be queued,
-watched, and retried without shell access. Presets cover live-action, animated,
-and grainy sources.
+[Get started](getting-started/install.md){ .md-button .md-button--primary }
+[How it works](guide/how-it-works.md){ .md-button }
 
-| Desktop | Mobile |
-|---------|--------|
-| <img src="assets/screenshot-desktop.png" alt="Desktop web UI" width="720"> | <img src="assets/screenshot-mobile.png" alt="Mobile web UI" width="260"> |
+</div>
+<div class="hero__media">
+<video class="only-light" src="assets/demo-light.mp4" poster="assets/poster-light.webp" autoplay muted loop playsinline controls aria-label="docker compose up in a terminal, then two videos are converted in the browser, appear in the history and ls lists the new _conv.mkv files"></video>
+<video class="only-dark" src="assets/demo-dark.mp4" poster="assets/poster-dark.webp" autoplay muted loop playsinline controls aria-label="docker compose up in a terminal, then two videos are converted in the browser, appear in the history and ls lists the new _conv.mkv files"></video>
+</div>
+</div>
 
-## Features
+<div class="grid cards" markdown>
 
-- **Responsive web UI** with file browsing, queue controls, history filters, and real-time progress via WebSocket
-- **AV1 encoding** using SVT-AV1 with FFmpeg (the pre-built image is a generic, portable build; source builds can enable PGO and `-march=native`)
-- **Batch processing** with sequential job queue
-- **Distributed processing** with opt-in LAN peer discovery and remote job delegation
-- **Persistent** — conversion history, custom presets, and queue state survive restarts
-- **Conversion presets** — Default, Animated, Grainy, Very Grainy, and custom presets
-- **Automatic crop detection** (consensus-based, 8-point sampling)
-- **Two-pass audio normalization** (loudnorm, Opus stereo output)
-- **Settings page** for track and language selection, output file owner, cluster mode and history retention
-- **Skips re-encoding** if source is already AV1
-- **History view** with filtering, search, retry, and per-job settings inspection
-- **Auto Speed / Auto Grain** — analyzes the selected file and suggests a preset or grain settings
-- **Cleanup of originals** — delete a source once its conversion is recorded and the sizes still match
+-   :lucide-monitor-smartphone: **Web UI**
+
+    ---
+
+    Browse files, manage the queue, search the history, retry jobs and follow progress live, on desktop or phone.
+
+-   :lucide-film: **AV1 encoding**
+
+    ---
+
+    SVT-AV1 through FFmpeg with 8-point crop detection. Video that is already AV1 is copied, not re-encoded.
+
+-   :lucide-audio-lines: **Audio**
+
+    ---
+
+    Two-pass loudness normalization to Opus stereo, with configurable audio and subtitle track selection.
+
+-   :lucide-sliders-horizontal: **Presets**
+
+    ---
+
+    Default, Animated, Grainy, Very Grainy and your own. Auto speed and Auto grain suggest settings for a file.
+
+-   :lucide-network: **Several machines**
+
+    ---
+
+    Nodes on your LAN can share one queue.
+
+-   :lucide-shield-check: **Originals stay**
+
+    ---
+
+    Results are checked before they appear and never overwrite a file. Originals are deleted only when you say so.
+
+</div>
 
 ## Quick start
 
 ```bash
 git clone https://github.com/fabianwimberger/archive-video-av1.git
 cd archive-video-av1
-# set your library in docker-compose.yml: /path/to/your/videos:/videos
+# in docker-compose.yml, set your library: /path/to/your/videos:/videos
 docker compose up -d
 ```
 
-Open `http://localhost:8000`. The pre-built image runs on AMD64 and ARM64 and
-ships a generic FFmpeg build. See [Installation](getting-started/install.md) for
-the standalone `docker run` command and image tags, and
-[Build from source](getting-started/build.md) for PGO and native builds.
+Open `http://localhost:8000`. Details are under [Installation](getting-started/install.md).
 
-## How it works
+!!! warning "No login"
+    Anyone who reaches the port can queue jobs and delete files. Keep it on a trusted network or behind a reverse proxy with authentication.
 
-```mermaid
-flowchart LR
-    F[Files<br/>.mkv/.mp4] --> Q[Sequential<br/>job queue]
-    Q --> C[Crop + stream<br/>selection]
-    C --> V[SVT-AV1 video<br/>parallel with loudnorm Opus]
-    V --> M[mkvmerge]
-    M --> O[&lt;name&gt;_conv.mkv]
-```
+## A closer look
 
-Outputs are published only after successful finalization and a duration check,
-and existing outputs are never overwritten. See
-[How it works](guide/how-it-works.md) for the full pipeline and cleanup rules.
+=== "Queue"
 
-## Documentation
+    ![Queue with one job encoding and more waiting](assets/queue-light.webp#only-light)
+    ![Queue with one job encoding and more waiting](assets/queue-dark.webp#only-dark)
 
-- [Installation](getting-started/install.md)
-- [Build from source](getting-started/build.md)
-- [How it works](guide/how-it-works.md)
-- [Presets](guide/presets.md)
-- [Configuration](guide/configuration.md)
-- [Distributed processing](guide/distributed.md)
-- [Contributing](project/contributing.md)
-- [Security](project/security.md)
-- [Licenses](project/licenses.md)
+=== "History"
+
+    ![History of finished jobs with sizes](assets/history-light.webp#only-light)
+    ![History of finished jobs with sizes](assets/history-dark.webp#only-dark)
+
+=== "Phone"
+
+    ![Queue on a phone](assets/phone-light.webp#only-light){ .phone }
+    ![Queue on a phone](assets/phone-dark.webp#only-dark){ .phone }
+
+<p class="fine">Screenshots and video show a real run on generated test videos, with waiting time cut.</p>
