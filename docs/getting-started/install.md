@@ -4,55 +4,56 @@ icon: lucide/download
 
 # Installation
 
-## Docker Compose
+You need Docker. The image runs on AMD64 and ARM64 and ships a generic FFmpeg build.
 
-```bash
-git clone https://github.com/fabianwimberger/archive-video-av1.git
-cd archive-video-av1
-# set your library in docker-compose.yml: /path/to/your/videos:/videos
-docker compose up -d
-```
+## 1. Start the app
 
-Open `http://localhost:8000`.
+=== "Docker Compose"
 
-The pre-built image runs on AMD64 and ARM64 and ships a generic FFmpeg build.
-Tags: `latest`, `main`, `vX.Y.Z`, `vX.Y`, `vX`, and the short commit SHA.
+    ```bash
+    git clone https://github.com/fabianwimberger/archive-video-av1.git
+    cd archive-video-av1
+    # in docker-compose.yml, set your library: /path/to/your/videos:/videos
+    docker compose up -d
+    ```
 
-## Docker run
+=== "Docker run"
 
-```bash
-docker run -d \
-  --name convert-service \
-  --restart unless-stopped \
-  -p 8000:8000 \
-  -v /path/to/your/videos:/videos \
-  -v archive-video-av1-data:/app/data \
-  ghcr.io/fabianwimberger/archive-video-av1:latest
-```
+    ```bash
+    docker run -d \
+      --name convert-service \
+      --restart unless-stopped \
+      -p 8000:8000 \
+      -v /path/to/your/videos:/videos \ # (1)!
+      -v archive-video-av1-data:/app/data \ # (2)!
+      ghcr.io/fabianwimberger/archive-video-av1:latest
+    ```
 
-The library is mounted at `/videos` and persistent data at `/app/data` by
-default. Settings and environment overrides are described in
-[Configuration](../guide/configuration.md).
+    1.  Your video library. Converted files are written next to the sources.
+    2.  Database with history, presets and settings. Back up this volume.
 
-## Build from source
+=== "From source"
 
-`make build` compiles FFmpeg with PGO, LTO and `-march=native` for the host it
-runs on:
+    Follow [Build from source](build.md).
 
-```bash
-cp docker-compose.override.yml.example docker-compose.override.yml   # set your video path here
-make build
-make up
-```
+## 2. Convert a file
 
-The PGO training videos in `sample/` reach the build as the named build context
-`samples`, and `make` supplies it. A plain `docker build` or
-`docker compose build` runs without them: with `ENABLE_PGO` off it builds a
-standard image, and with PGO on it stops with a message asking for
-`--build-context samples=./sample`. See
-[Build from source](build.md) for build options and details.
+Open `http://localhost:8000`, pick files on the **Convert** page, choose a preset and start the conversion.
 
-## Security
+<figure markdown="span">
+  ![Convert page with the file browser and preset settings](../assets/dashboard-light.webp#only-light)
+  ![Convert page with the file browser and preset settings](../assets/dashboard-dark.webp#only-dark)
+  <figcaption>The Convert page with generated test videos</figcaption>
+</figure>
 
-The service has no built-in authentication. Bind it to the local network or put
-it behind an authenticating reverse proxy. See [Security](../project/security.md).
+!!! warning "No login"
+    Bind the port to your local network or put the app behind an authenticating reverse proxy. See [Security](../project/security.md).
+
+??? info "Image tags"
+
+    | Tag | Points to |
+    |---|---|
+    | `latest` | Newest release |
+    | `X.Y.Z`, `X.Y`, `X` | A release, without the `v` prefix |
+    | `main` | Latest build of the `main` branch |
+    | short commit SHA | One specific commit |

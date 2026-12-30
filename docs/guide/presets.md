@@ -6,19 +6,21 @@ icon: lucide/sliders-horizontal
 
 Presets are stored in the SQLite database and survive restarts.
 
-- **Built-in presets** (`Default`, `Animated`, `Grainy`, `Very Grainy`) cannot be edited or deleted, but can be duplicated.
-- **User presets** are created on the Presets page or saved from a past job's settings.
-- **Import / Export** shares presets as JSON on the Presets page.
-- **Default preset** is pre-selected on the Convert page.
-
 ## Built-in presets
 
-| Preset | Settings |
-|--------|----------|
-| Default | CRF 26, general purpose |
-| Animated | CRF 35, optimized for animated content |
-| Grainy | CRF 26, grain preservation (`film-grain=12:film-grain-denoise=1`) |
-| Very Grainy | CRF 26, heavy grain preservation (`film-grain=18:film-grain-denoise=1`) |
+| Preset | CRF | For |
+|---|---|---|
+| Default | 26 | General purpose |
+| Animated | 35 | Animated content |
+| Grainy | 26 | Keeps film grain (`film-grain=12:film-grain-denoise=1`) |
+| Very Grainy | 26 | Keeps heavy grain (`film-grain=18:film-grain-denoise=1`) |
 
-**Auto Speed / Auto Grain** analyzes the selected file and suggests a preset
-or grain settings.
+All four use encoder preset 4, 96k audio and a 1080p size limit. They cannot be edited or deleted, but can be duplicated.
+
+**Auto speed** and **Auto grain** analyze the selected file and suggest settings.
+
+## Your own presets
+
+- Create them on the Presets page or save them from a past job's settings.
+- Share them as JSON with import and export on the Presets page.
+- The default preset is pre-selected on the Convert page.

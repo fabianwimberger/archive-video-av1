@@ -2,15 +2,36 @@
 icon: lucide/network
 ---
 
-# Distributed Processing
+# Distributed processing
 
-Several trusted LAN devices can run the container and share one AV1 queue. Jobs can be queued from any node; an elected leader hands pending work to idle peers, and every node shows the same queue with its worker assignments. Cluster state is shown on the Cluster page and at `/api/cluster/status`.
+Several trusted LAN devices can run the container and share one queue. You can queue jobs from any node. An elected leader hands pending jobs to idle nodes and also encodes itself. Every node shows the same queue, and the Cluster page shows the nodes.
+
+```mermaid
+sequenceDiagram
+    participant F as Any node
+    participant L as Leader
+    participant W as Idle node
+    F->>L: queue files
+    Note over L: writes the queue ledger
+    L->>W: idle?
+    L->>W: create the job
+    Note over W: reads and writes<br/>the shared library
+    loop while encoding
+        L->>W: progress?
+        W-->>L: percent, fps, ETA
+    end
+    W-->>L: finished, file sizes
+    Note over L: records the conversion
+    Note over L,W: a silent worker's job is queued again
+```
+
+The cluster state is also available at `/api/cluster/status`.
 
 ## Setup
 
-1. Run the container on every node with the same library mounted at the same path (`/videos` by default). Host networking (`--network host`) is the most reliable option for multicast discovery.
-2. On each node's Settings page, turn on distributed mode and set the public URL other nodes reach it at. Without multicast, list the other nodes under Peers.
-3. Restart each node from the Settings page.
+### 1. Start every node
+
+Mount the same library at the same path (`/videos` by default). Host networking is the most reliable option for multicast discovery.
 
 ```bash
 docker run -d \
@@ -22,9 +43,17 @@ docker run -d \
   ghcr.io/fabianwimberger/archive-video-av1:latest
 ```
 
-Leave the leader URL empty to elect a leader automatically; set it only to pin one coordinator. Node IDs are taken from the hostname on first start and stored, so they stay stable when a container is recreated.
+To build nodes from source, see [Cluster builds](../getting-started/build.md#cluster-builds).
 
-To build nodes from source, put your node-specific ports or networking in a `docker-compose.cluster.yml` and use `make node-build`, `make node-up`, `make node-recreate` and `make node-down`.
+### 2. Turn on distributed mode
+
+On each node's Settings page, turn on distributed mode and set the public URL other nodes reach it at. Without multicast, list the other nodes under Peers.
+
+### 3. Restart each node
+
+Use the restart button on the Settings page.
+
+Leave the leader URL empty to elect a leader automatically; set it only to pin one coordinator.
 
 ## Requirements
 
@@ -44,7 +73,7 @@ To build nodes from source, put your node-specific ports or networking in a `doc
 
 ## Environment variables
 
-Distributed mode, node name, public URL, leader URL and peers are set on the Settings page. The variables `DISTRIBUTED_ENABLED`, `DISTRIBUTED_NODE_NAME`, `DISTRIBUTED_PUBLIC_URL`, `DISTRIBUTED_LEADER_URL` and `DISTRIBUTED_PEERS` override them and lock the field. The rest are environment-only:
+Distributed mode, node name, public URL, leader URL and peers are set on the Settings page and apply after a restart. The variables `DISTRIBUTED_ENABLED`, `DISTRIBUTED_NODE_NAME`, `DISTRIBUTED_PUBLIC_URL`, `DISTRIBUTED_LEADER_URL` and `DISTRIBUTED_PEERS` override them and lock the field. The rest are environment-only:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
